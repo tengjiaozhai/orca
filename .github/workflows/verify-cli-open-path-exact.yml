@@ -1,0 +1,85 @@
+name: Isolated CLI open path verification
+# Verification-only commit; parent is the exact source-only production candidate.
+on:
+  push:
+    branches: [verify/cli-open-path]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      CI: 'true'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      EXPECTED_BASE: '86b11f5b6c60770d67e08761a20acc95e2409c28'
+      FIX_FILE: 'src/cli/windows/open-target-matchers.ts'
+      PATCHED_BLOB: '170b0e53e5e641180b29403b69c4a2489f61f132'
+      ORIGINAL_BLOB: 'd955dcff3932ea39670ecc209905998e690978d3'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Isolate exact source-only production parent
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/cli-open-path-evidence"
+          mkdir -p "$evidence"
+          cp .github/orca-verification/cli-open-path-proof.mts "$RUNNER_TEMP/cli-open-path-proof.mts"
+          candidate="$(git rev-parse HEAD^)"
+          base="$(git rev-parse HEAD^^)"
+          test "$base" = "$EXPECTED_BASE"
+          test "$(git diff --name-only "$base" "$candidate")" = "$FIX_FILE"
+          test "$(git rev-parse "$base:$FIX_FILE")" = "$ORIGINAL_BLOB"
+          test "$(git rev-parse "$candidate:$FIX_FILE")" = "$PATCHED_BLOB"
+          git diff --check "$base" "$candidate"
+          printf 'BASE_SHA=%s\nCANDIDATE_SHA=%s\nEVIDENCE=%s\n' "$base" "$candidate" "$evidence" >> "$GITHUB_ENV"
+          printf 'baseline=%s\ncandidate=%s\nverification=%s\n' "$base" "$candidate" "$(git rev-parse HEAD)" | tee "$evidence/commits.txt"
+          git diff "$base" "$candidate" > "$evidence/candidate.patch"
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+          test ! -e .github/orca-verification/cli-open-path-proof.mts
+      - name: Install pinned repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+      - name: Actual CLI open handler against baseline and production (synthetic RPCs, real POSIX directories)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASE_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(git hash-object "$FIX_FILE")" = "$ORIGINAL_BLOB"
+          timeout 30s bun "$RUNNER_TEMP/cli-open-path-proof.mts" before 2>&1 | tee "$EVIDENCE/before-caller.log"
+          git checkout --detach "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(git hash-object "$FIX_FILE")" = "$PATCHED_BLOB"
+          timeout 30s bun "$RUNNER_TEMP/cli-open-path-proof.mts" after 2>&1 | tee "$EVIDENCE/after-caller.log"
+          test -z "$(git status --porcelain)"
+      - name: Official upstream preflight on exact production-only diff
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          timeout 32m pnpm check:changed --base="$BASE_SHA" --force --maxWorkers=2 2>&1 | tee "$EVIDENCE/check-changed.log"
+          test -z "$(git status --porcelain)"
+      - name: Upload synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cli-open-path-exact-verification
+          path: ${{ runner.temp }}/cli-open-path-evidence
+          retention-days: 3
+          if-no-files-found: error
