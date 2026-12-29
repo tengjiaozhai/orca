@@ -54,6 +54,34 @@ export const webKeybindingListeners = new Set<(snapshot: KeybindingFileSnapshot)
 
 let legacySearchDefaults = false
 
+const CHROMEOS_KEYBINDINGS_MIGRATION_KEY = 'orca.web.chromeOSKeybindingMigration.v1'
+
+function isChromeOSKeybindingPlatform(): boolean {
+  return getWebKeybindingPlatform() === 'linux' && navigator.userAgent.includes('CrOS')
+}
+
+// Copy one time: resetting a migrated shortcut must not resurrect its Darwin override.
+function migrateChromeOSWebKeybindingOverrides(): void {
+  if (
+    !isChromeOSKeybindingPlatform() ||
+    window.localStorage.getItem(CHROMEOS_KEYBINDINGS_MIGRATION_KEY) === 'done'
+  ) {
+    return
+  }
+  const document = readWebKeybindingDocument()
+  const { darwin, linux } = document.platforms
+  if (isPlainRecord(darwin) && Object.keys(darwin).length > 0) {
+    writeJson(KEYBINDINGS_STORAGE_KEY, {
+      ...document,
+      platforms: {
+        ...document.platforms,
+        linux: { ...darwin, ...(isPlainRecord(linux) ? linux : {}) }
+      }
+    })
+  }
+  window.localStorage.setItem(CHROMEOS_KEYBINDINGS_MIGRATION_KEY, 'done')
+}
+
 function migrateWebSearchKeybindings(): void {
   const storageKey =
     getWebKeybindingPlatform() === 'darwin'
@@ -63,6 +91,14 @@ function migrateWebSearchKeybindings(): void {
   if (cohort === 'done' || cohort === 'legacy') {
     legacySearchDefaults = cohort === 'legacy'
     return
+  }
+  if (cohort === null && isChromeOSKeybindingPlatform()) {
+    const previous = window.localStorage.getItem(SEARCH_DEFAULTS_STORAGE_KEY)
+    if (previous === 'done' || previous === 'legacy') {
+      legacySearchDefaults = previous === 'legacy'
+      window.localStorage.setItem(storageKey, previous)
+      return
+    }
   }
   legacySearchDefaults = [
     SEARCH_DEFAULTS_STORAGE_KEY,
@@ -269,6 +305,11 @@ export function createWebKeybindingsApi(): WebKeybindingsApi {
     migrateWebSearchKeybindings()
   } catch (error) {
     console.error('Failed to seed legacy search keybindings:', error)
+  }
+  try {
+    migrateChromeOSWebKeybindingOverrides()
+  } catch (error) {
+    console.error('Failed to migrate ChromeOS keybindings:', error)
   }
   return {
     get: () => Promise.resolve(getWebKeybindingSnapshot()),
