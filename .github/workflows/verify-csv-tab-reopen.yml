@@ -1,0 +1,138 @@
+name: Isolated CSV tab reopen verification
+
+# Verification-only commit: first parent must be the clean production candidate.
+on:
+  push:
+    branches: [verify/csv-tab-reopen]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      CI: 'true'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Resolve exact commits and remove verification-only files
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/csv-tab-reopen-evidence"
+          mkdir -p "$evidence"
+          cp .github/orca-verification/csv-tab-reopen-proof.mts "$RUNNER_TEMP/csv-tab-reopen-proof.mts"
+          candidate="$(git rev-parse HEAD^)"
+          base="$(git rev-parse "$candidate^")"
+          test "$base" = 343dabcc48c2fb7b6a73dac3851fe0a5af026b75
+          actual="$(git diff --name-only "$base" "$candidate" | sort)"
+          expected="$(printf '%s\n' src/renderer/src/lib/editor/csv/csv-text-document.test.ts src/renderer/src/lib/editor/csv/csv-text-cell-edits.ts | sort)"
+          test "$actual" = "$expected"
+          printf 'BASE_SHA=%s\nCANDIDATE_SHA=%s\nEVIDENCE=%s\n' "$base" "$candidate" "$evidence" >> "$GITHUB_ENV"
+          printf 'baseline=%s\ncandidate=%s\nverification=%s\n' "$base" "$candidate" "$(git rev-parse HEAD)" | tee "$evidence/commits.txt"
+          git diff "$base" "$candidate" > "$evidence/candidate.patch"
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+          test ! -e .github/orca-verification/csv-tab-reopen-proof.mts
+
+      - name: Install pinned toolchain and repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          native-runtime: node
+          persist-native-cache: 'false'
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+
+      - name: Install mobile workspace dependencies for shared-code checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 6m pnpm -C mobile install --frozen-lockfile --ignore-scripts
+          git diff --exit-code -- package.json pnpm-lock.yaml mobile/package.json mobile/pnpm-lock.yaml
+          test -z "$(git status --porcelain)"
+
+      - name: Reproduce real CSV copy/paste/save/reopen failure and regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASE_SHA"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          test -z "$(git status --porcelain)"
+          set +e
+          timeout 30s node --import tsx "$RUNNER_TEMP/csv-tab-reopen-proof.mts" 2>&1 | tee "$EVIDENCE/before-caller.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          node --input-type=module -e 'import {readFileSync} from "node:fs"; import assert from "node:assert/strict"; const cases=JSON.parse(readFileSync(process.env.EVIDENCE+"/before-caller.log","utf8")); assert.equal(cases.length,8); assert.deepEqual(cases.filter(c=>!c.pass).map(c=>c.name),["comma, one data row","comma, multiple rows, filled range","semicolon, one data row"]);'
+
+          # Baseline implementation stays unchanged; transplant only the new test.
+          testfile=src/renderer/src/lib/editor/csv/csv-text-document.test.ts
+          git show "$CANDIDATE_SHA:$testfile" > "$testfile"
+          set +e
+          timeout 2m node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$testfile" --maxWorkers=2 -t 'keeps a comma CSV with one data row' 2>&1 | tee "$EVIDENCE/baseline-test.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -F 'keeps a comma CSV with one data row' "$EVIDENCE/baseline-test.log"
+          grep -F '1 failed' "$EVIDENCE/baseline-test.log"
+          grep -F 'Received' "$EVIDENCE/baseline-test.log"
+          grep -F 'Tea,10' "$EVIDENCE/baseline-test.log"
+          git restore -- "$testfile"
+          test -z "$(git status --porcelain)"
+          git checkout --detach "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+
+      - name: Verify real CSV round trip and focused unit suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 30s node --import tsx "$RUNNER_TEMP/csv-tab-reopen-proof.mts" 2>&1 | tee "$EVIDENCE/after-caller.log"
+          node --input-type=module -e 'import {readFileSync} from "node:fs"; import assert from "node:assert/strict"; const cases=JSON.parse(readFileSync(process.env.EVIDENCE+"/after-caller.log","utf8")); assert.equal(cases.length,8); assert.ok(cases.every(c=>c.pass));'
+          timeout 3m pnpm test src/renderer/src/lib/editor/csv/csv-text-document.test.ts src/renderer/src/lib/editor/csv/csv-delimiter-detection.test.ts src/renderer/src/components/editor/csv/editing/clipboard/csv-cell-clipboard.test.ts --maxWorkers=2 2>&1 | tee "$EVIDENCE/after-test.log"
+          grep -F '45 passed' "$EVIDENCE/after-test.log"
+          test -z "$(git status --porcelain)"
+
+      - name: Official changed-code preflight on clean candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          timeout 25m pnpm check:changed --base="$BASE_SHA" --force --maxWorkers=2 2>&1 | tee "$EVIDENCE/check-changed.log"
+          test -z "$(git status --porcelain)"
+
+      - name: Summarize observed before and after values
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## CSV editor round-trip proof'
+            echo 'The script invokes the real CSV copy, paste, edit, disk write/read, auto delimiter detection and parser with eight synthetic cases.'
+            for label in before after; do
+              echo "### $label"
+              echo '<pre>'
+              cat "$EVIDENCE/$label-caller.log" 2>/dev/null || true
+              echo '</pre>'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: csv-tab-reopen-verification-evidence
+          path: ${{ runner.temp }}/csv-tab-reopen-evidence
+          if-no-files-found: warn
+          retention-days: 7
