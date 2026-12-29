@@ -1,0 +1,139 @@
+name: Isolated POSIX path rebase verification
+
+# Verification-only commit: first parent must be the clean production candidate.
+on:
+  push:
+    branches: [verify/posix-rebase]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      CI: 'true'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Resolve exact commits and remove verification-only files
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/posix-rebase-evidence"
+          mkdir -p "$evidence"
+          cp .github/orca-verification/posix-rebase-proof.mts "$RUNNER_TEMP/posix-rebase-proof.mts"
+          candidate="$(git rev-parse HEAD^)"
+          base="$(git rev-parse "$candidate^")"
+          test "$base" = 86b11f5b6c60770d67e08761a20acc95e2409c28
+          actual="$(git diff --name-only "$base" "$candidate" | sort)"
+          expected="$(printf '%s\n' src/shared/file-access/cross-platform-path.test.ts src/shared/file-access/cross-platform-path.ts | sort)"
+          test "$actual" = "$expected"
+          printf 'BASE_SHA=%s\nCANDIDATE_SHA=%s\nEVIDENCE=%s\n' "$base" "$candidate" "$evidence" >> "$GITHUB_ENV"
+          printf 'baseline=%s\ncandidate=%s\nverification=%s\n' "$base" "$candidate" "$(git rev-parse HEAD)" | tee "$evidence/commits.txt"
+          git diff "$base" "$candidate" > "$evidence/candidate.patch"
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+          test ! -e .github/orca-verification/posix-rebase-proof.mts
+
+      - name: Install pinned toolchain and repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          native-runtime: node
+          persist-native-cache: 'false'
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+
+      - name: Install mobile workspace dependencies for shared-code checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 6m pnpm -C mobile install --frozen-lockfile --ignore-scripts
+          git diff --exit-code -- package.json pnpm-lock.yaml mobile/package.json mobile/pnpm-lock.yaml
+          test -z "$(git status --porcelain)"
+
+      - name: Reproduce real selection failure and new regression against baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASE_SHA"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          test -z "$(git status --porcelain)"
+          set +e
+          timeout 30s node --import tsx "$RUNNER_TEMP/posix-rebase-proof.mts" 2>&1 | tee "$EVIDENCE/before-caller.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -F '"selectedContents": "unrelated file"' "$EVIDENCE/before-caller.log"
+          grep -F '"pass": false' "$EVIDENCE/before-caller.log"
+
+          # Baseline implementation stays unchanged; transplant only the new test.
+          testfile=src/shared/file-access/cross-platform-path.test.ts
+          git show "$CANDIDATE_SHA:$testfile" > "$testfile"
+          set +e
+          timeout 2m node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$testfile" --maxWorkers=2 -t 'preserves a trailing literal backslash' 2>&1 | tee "$EVIDENCE/baseline-test.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -F 'preserves a trailing literal backslash' "$EVIDENCE/baseline-test.log"
+          grep -F '1 failed' "$EVIDENCE/baseline-test.log"
+          grep -F 'Received: "/repo/new/file.md"' "$EVIDENCE/baseline-test.log"
+          git restore -- "$testfile"
+          test -z "$(git status --porcelain)"
+          git checkout --detach "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+
+      - name: Verify real selection and complete owning unit suite on candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 30s node --import tsx "$RUNNER_TEMP/posix-rebase-proof.mts" 2>&1 | tee "$EVIDENCE/after-caller.log"
+          grep -F '"selectedContents": "intended selection"' "$EVIDENCE/after-caller.log"
+          grep -F '"pass": true' "$EVIDENCE/after-caller.log"
+          timeout 3m pnpm test src/shared/file-access/cross-platform-path.test.ts --maxWorkers=2 2>&1 | tee "$EVIDENCE/after-test.log"
+          grep -F '11 passed' "$EVIDENCE/after-test.log"
+          test -z "$(git status --porcelain)"
+
+      - name: Official changed-code preflight on clean candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          timeout 25m pnpm check:changed --base="$BASE_SHA" --force --maxWorkers=2 2>&1 | tee "$EVIDENCE/check-changed.log"
+          test -z "$(git status --porcelain)"
+
+      - name: Summarize observed before and after values
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## Real POSIX filesystem selection proof'
+            echo 'The script creates synthetic sibling files, performs a real on-disk rename, invokes the actual selection-update and directory-visibility helpers, and reads the selected file.'
+            for label in before after; do
+              echo "### $label"
+              echo '<pre>'
+              cat "$EVIDENCE/$label-caller.log" 2>/dev/null || true
+              echo '</pre>'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: posix-rebase-verification-evidence
+          path: ${{ runner.temp }}/posix-rebase-evidence
+          if-no-files-found: warn
+          retention-days: 7
