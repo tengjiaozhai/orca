@@ -1,0 +1,115 @@
+name: Orca mobile notification proof (fork only)
+on:
+  push:
+    branches: [verify/orca-mobile-push-fallback]
+permissions:
+  contents: read
+concurrency:
+  group: orca-mobile-notification-proof
+  cancel-in-progress: true
+jobs:
+  native-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        variant: [before, after]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      CI: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx3g -Dorg.gradle.daemon=false'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install mobile dependencies (pinned lockfile)
+        working-directory: mobile
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile --network-concurrency=2 --child-concurrency=1
+      - name: Prepare isolated fixture build
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          base=f3af8c63939f16cf219c92aeef95318692986647
+          if [[ "$VARIANT" == before ]]; then
+            for f in mobile/src/notifications/mobile-notifications.ts mobile/src/notifications/push-registration.ts mobile/src/notifications/push-registration/host-push-registration-state.ts mobile/src/notifications/push-registration/mobile-push-registration-operations.ts; do
+              git show "$base:$f" > "$f"
+            done
+          fi
+          cp .github/orca-mobile-validation/probe-entry.js mobile/index.js
+          # Synthetic token only. No FCM account, production API call or real token; AOSP image lacks Google Play services.
+          cat > mobile/src/notifications/push-registration/push-token.ts <<'EOF'
+          export async function getDevicePushToken() { return { platform: 'android', token: 'synthetic-token-for-native-ci' } }
+          export function addPushTokenListener() { return () => {} }
+          EOF
+      - name: Build isolated APK (debug signing; not a release)
+        working-directory: mobile
+        run: |
+          pnpm exec expo prebuild --platform android --no-install
+          cd android
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --max-workers=2 --no-daemon
+      - name: Install AOSP emulator and verify Android notifications
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+          emulator -accel-check
+          sdkmanager --install 'platform-tools' 'emulator' 'system-images;android-35;default;x86_64'
+          echo no | avdmanager create avd -n orca-fixture -k 'system-images;android-35;default;x86_64' --force
+          emulator -avd orca-fixture -port 5554 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on > evidence/emulator.log 2>&1 &
+          EMU_PID=$!
+          trap 'adb -s emulator-5554 emu kill || true; kill "$EMU_PID" 2>/dev/null || true; wait "$EMU_PID" 2>/dev/null || true' EXIT
+          export ANDROID_SERIAL=emulator-5554
+          timeout 180 adb wait-for-device
+          timeout 300 adb shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done'
+          adb shell input keyevent 82
+          apk=mobile/android/app/build/outputs/apk/release/app-release.apk
+          test -f "$apk"
+          adb install -r "$apk"
+          adb shell pm grant dev.orca.app android.permission.POST_NOTIFICATIONS
+          adb logcat -c
+          adb shell am start -n dev.orca.app/.MainActivity
+          found=0
+          for i in $(seq 1 36); do
+            adb shell uiautomator dump /sdcard/orca-proof.xml >/dev/null || true
+            adb shell cat /sdcard/orca-proof.xml > evidence/ui.xml 2>/dev/null || true
+            if grep -q ORCA_PROBE_ERROR evidence/ui.xml; then break; fi
+            if grep -q ORCA_PROBE_DONE evidence/ui.xml; then found=1; break; fi
+            sleep 5
+          done
+          adb exec-out screencap -p > evidence/result.png
+          adb shell dumpsys notification > evidence/notifications.txt
+          adb logcat -d > evidence/logcat.txt
+          adb shell cmd statusbar expand-notifications || true
+          sleep 1
+          adb exec-out screencap -p > evidence/notification-shade.png
+          test "$found" -eq 1
+          if [[ "$VARIANT" == before ]]; then expected=0; else expected=1; fi
+          grep -q "ORCA_PROBE_DONE initial=$expected recovery=0 control=1" evidence/ui.xml
+          echo "Native AOSP Android 35: $VARIANT initial=$expected recovery=0 native control=1" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: orca-android-${{ matrix.variant }}-proof
+          path: evidence/
+          retention-days: 3
+          if-no-files-found: ignore
