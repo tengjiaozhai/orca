@@ -1,0 +1,93 @@
+name: Verify mobile runtime status across cutover
+on:
+  push:
+    branches: [verify/mobile-runtime-status-cutover]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: a26d1098bf091643b4108fc4a15c0db305174e36
+      HEAD_COMMIT: 5125761252405932e284f3ca3aafd2dd4ba5e834
+      PRODUCTION: mobile/src/transport/connection/runtime-status-probe.ts
+      REGRESSION: mobile/src/transport/connection/runtime-status-probe.test.ts
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 5125761252405932e284f3ca3aafd2dd4ba5e834
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify exact commit, parent, tree and change scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_COMMIT"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^{tree})" = 89b1a10fc2ac7c70d0dc0dc7a48a4911bcf81f2a
+          test "$(git merge-base "$BASE" HEAD)" = "$BASE"
+          printf '%s\n' "$PRODUCTION" "$REGRESSION" | sort > "$RUNNER_TEMP/expected-files"
+          git diff --name-only "$BASE" HEAD | sort > "$RUNNER_TEMP/actual-files"
+          diff -u "$RUNNER_TEMP/expected-files" "$RUNNER_TEMP/actual-files"
+          git diff --check "$BASE" HEAD
+          git status --short
+      - name: Install the exact root and mobile dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          corepack enable
+          pnpm --version
+          pnpm install --frozen-lockfile --network-concurrency=4 --child-concurrency=1
+          cd mobile
+          pnpm install --frozen-lockfile --network-concurrency=4 --child-concurrency=1
+      - name: Prove both regressions fail with original production source
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'git restore --source="$HEAD_COMMIT" -- "$PRODUCTION"' EXIT
+          git restore --source="$BASE" -- "$PRODUCTION"
+          test "$(git hash-object "$PRODUCTION")" = "$(git rev-parse "$BASE:$PRODUCTION")"
+          test "$(git hash-object "$REGRESSION")" = "$(git rev-parse "$HEAD_COMMIT:$REGRESSION")"
+          set +e
+          (cd mobile && timeout 90s pnpm test src/transport/connection/runtime-status-probe.test.ts --maxWorkers=2) 2>&1 | tee "$RUNNER_TEMP/runtime-status-before.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -eq 1
+          grep -F '2 failed (2)' "$RUNNER_TEMP/runtime-status-before.log"
+          grep -F 'old-capability' "$RUNNER_TEMP/runtime-status-before.log"
+          grep -F 'not be called at all' "$RUNNER_TEMP/runtime-status-before.log"
+      - name: Run fixed regressions and existing staged-reply controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- "$PRODUCTION" "$REGRESSION"
+          cd mobile
+          timeout 90s pnpm test src/transport/connection/runtime-status-probe.test.ts src/transport/rpc/rpc-staged-reply-read.test.ts --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/runtime-status-after.log"
+      - name: Run complete repository changed-check gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_COMMIT"
+          git diff --exit-code
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/runtime-status-check-changed.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mobile-runtime-status-proof
+          path: |
+            ${{ runner.temp }}/runtime-status-before.log
+            ${{ runner.temp }}/runtime-status-after.log
+            ${{ runner.temp }}/runtime-status-check-changed.log
+          retention-days: 3
+          if-no-files-found: ignore
