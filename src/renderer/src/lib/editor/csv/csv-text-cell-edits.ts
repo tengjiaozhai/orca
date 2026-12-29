@@ -106,60 +106,68 @@ export function editCsvTextCells(
   if (!entries.some((entry) => addsDelimiter(entry, possibleOtherDelimiters))) {
     return result
   }
-  const otherDelimiter = detectCsvDelimiter(tabPath, result)
-  if (otherDelimiter === document.delimiter) {
-    return result
-  }
-  const detectedOther = [otherDelimiter]
-  const addsOtherDelimiter = (entry: [number, string[]]): boolean =>
-    addsDelimiter(entry, detectedOther)
-  if (!entries.some(addsOtherDelimiter)) {
+  if (detectCsvDelimiter(tabPath, result) === document.delimiter) {
     return result
   }
 
   // A delimiter the user picked by hand is no reason to requote data rows.
   const wasDetected = detectCsvDelimiter(tabPath, document.source) === document.delimiter
-  let extra = 0
-  const joinIfDetected = (): string | null => {
-    if (bytes + extra >= CSV_PAGED_PREVIEW_BYTES) {
-      return null
-    }
-    const candidate = parts.join('')
-    return detectCsvDelimiter(tabPath, candidate) === document.delimiter ? candidate : null
-  }
-  let sampled = 0
-  let edited = 0
-  for (let row = 0; edited < entries.length && sampled < CSV_SNIFF_RECORDS; row += 1) {
-    const entry = entries[edited]!
-    const isEdited = entry[0] === row
-    // Untouched spans alternate with edited records.
-    const part = edited * 2 + 1
-    const record = isEdited
-      ? parts[part]!
-      : document.source.slice(document.starts[row], document.contentEnds[row])
-    if (isEdited) {
-      edited += 1
-    }
-    if (isBlankCsvSniffText(record)) {
+  // Auto can select a rival the edit did not introduce; try each introduced separator,
+  // preserving the original comma/semicolon priority and discarding unsuccessful trials.
+  for (const otherDelimiter of possibleOtherDelimiters) {
+    const detectedOther = [otherDelimiter]
+    const addsOtherDelimiter = (entry: [number, string[]]): boolean =>
+      addsDelimiter(entry, detectedOther)
+    if (!entries.some(addsOtherDelimiter)) {
       continue
     }
-    sampled += 1
-    if (isEdited && (sampled === 1 || wasDetected) && addsOtherDelimiter(entry)) {
-      parts[part] = serializeCsvRecord(
-        entry[1],
-        document.delimiter,
-        document.rows[row]!,
-        csvRecordTokens(document, row),
-        { quoteIfContains: otherDelimiter }
-      )
-      // Only the extra ASCII quotes count toward the size limit.
-      extra += parts[part].length - record.length
-      // Quoting the header alone is often enough.
-      const headerOnly = sampled === 1 ? joinIfDetected() : null
-      if (headerOnly !== null) {
-        return headerOnly
+    const candidateParts = [...parts]
+    let extra = 0
+    const joinIfDetected = (): string | null => {
+      if (bytes + extra >= CSV_PAGED_PREVIEW_BYTES) {
+        return null
+      }
+      const candidate = candidateParts.join('')
+      return detectCsvDelimiter(tabPath, candidate) === document.delimiter ? candidate : null
+    }
+    let sampled = 0
+    let edited = 0
+    for (let row = 0; edited < entries.length && sampled < CSV_SNIFF_RECORDS; row += 1) {
+      const entry = entries[edited]!
+      const isEdited = entry[0] === row
+      // Untouched spans alternate with edited records.
+      const part = edited * 2 + 1
+      const record = isEdited
+        ? candidateParts[part]!
+        : document.source.slice(document.starts[row], document.contentEnds[row])
+      if (isEdited) {
+        edited += 1
+      }
+      if (isBlankCsvSniffText(record)) {
+        continue
+      }
+      sampled += 1
+      if (isEdited && (sampled === 1 || wasDetected) && addsOtherDelimiter(entry)) {
+        candidateParts[part] = serializeCsvRecord(
+          entry[1],
+          document.delimiter,
+          document.rows[row]!,
+          csvRecordTokens(document, row),
+          { quoteIfContains: otherDelimiter }
+        )
+        // Only the extra ASCII quotes count toward the size limit.
+        extra += candidateParts[part].length - record.length
+        // Quoting the header alone is often enough.
+        const headerOnly = sampled === 1 ? joinIfDetected() : null
+        if (headerOnly !== null) {
+          return headerOnly
+        }
       }
     }
+    const candidate = joinIfDetected()
+    if (candidate !== null) {
+      return candidate
+    }
   }
-  return joinIfDetected() ?? result
+  return result
 }

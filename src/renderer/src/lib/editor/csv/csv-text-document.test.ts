@@ -80,6 +80,20 @@ describe('CSV text mutations', () => {
       ['Tea', '10']
     ])
   })
+  it('quotes the introduced rival when Auto picks a different existing separator', () => {
+    const source = 'A\tB\tC,H\nx,z\nu,v'
+    const path = 'data.csv'
+    const result = mutateCsvTextDocument(
+      parseCsvTextDocument(source, detectCsvDelimiter(path, source), path),
+      { kind: 'cells', edits: [{ row: 0, column: 1, value: 'H;I;J' }] }
+    )
+    expect(result).toBe('A\tB\tC,"H;I;J"\nx,z\nu,v')
+    expect(parseCsvTextDocument(result, detectCsvDelimiter(path, result), path).rows).toEqual([
+      ['A\tB\tC', 'H;I;J'],
+      ['x', 'z'],
+      ['u', 'v']
+    ])
+  })
   it('keeps an untouched route together when an edit makes semicolons consistent', () => {
     const source = 'Route,Start;Via;End\r\nA,London\r\nB,Paris;Lyon;Nice\r\n'
     const document = parseCsvTextDocument(source, detectCsvDelimiter('routes.csv', source))
