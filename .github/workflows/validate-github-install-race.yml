@@ -1,0 +1,86 @@
+name: GitHub install resume race validation (temporary)
+on:
+  push:
+    branches: ['ci/validate-github-install-race']
+permissions:
+  contents: read
+env:
+  BASE: '86b11f5b6c60770d67e08761a20acc95e2409c28'
+  ORCA_BACKGROUND_LAUNCH: '1'
+  CI: '1'
+  ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+  EXPECTED_BLOB: 'a5eb8616e5f7b407034032a7faf1c306f4cebd87'
+  FIX_FILE: 'src/renderer/src/lib/bot-github-install-record.ts'
+jobs:
+  changed-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - name: Isolate source and patch
+        run: |
+          git checkout --detach HEAD^
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git diff --check "$BASE" HEAD
+          test "$(git diff --name-only "$BASE" HEAD)" = "$FIX_FILE"
+          test "$(git hash-object "$FIX_FILE")" = "$EXPECTED_BLOB"
+          echo "BASE=$BASE PATCHED_BLOB=$EXPECTED_BLOB"
+          git status --short
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          cache-pnpm-store: false
+          persist-native-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+      - name: Actual upstream preflight (only production diff)
+        run: pnpm check:changed --base="$BASE" --force --maxWorkers=2
+  renderer-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - name: Isolate source and fixture
+        run: |
+          cp .orca-validation/github-install-race/fixture.tsx "$RUNNER_TEMP/"
+          PROD=$(git rev-parse HEAD^)
+          test "$(git rev-parse "$PROD^")" = "$BASE"
+          echo "PROD=$PROD" >> "$GITHUB_ENV"
+          git checkout --detach "$BASE"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: none
+          cache-pnpm-store: false
+          persist-native-cache: false
+      - name: Install isolated headless Chromium
+        run: pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Capture unfixed and fixed renderer with deferred synthetic RPC
+        run: |
+          set -euo pipefail
+          fixture=src/renderer/src/components/bots/github/resume-race.fixture.tsx
+          trap 'rm -f "$fixture"' EXIT
+          sed 's/EXPECTED_WAITING/true/' "$RUNNER_TEMP/fixture.tsx" > "$fixture"
+          pnpm fixtures:shot --once bots/github/resume-race:replacementAfterResume --out "$RUNNER_TEMP/evidence/before"
+          rm "$fixture"
+          git checkout --detach "$PROD"
+          test "$(git hash-object "$FIX_FILE")" = "$EXPECTED_BLOB"
+          sed 's/EXPECTED_WAITING/false/' "$RUNNER_TEMP/fixture.tsx" > "$fixture"
+          pnpm fixtures:shot --once bots/github/resume-race:replacementAfterResume --out "$RUNNER_TEMP/evidence/after"
+          test -s "$RUNNER_TEMP/evidence/before/bots__github__resume-race--replacementAfterResume.dark.png"
+          test -s "$RUNNER_TEMP/evidence/after/bots__github__resume-race--replacementAfterResume.dark.png"
+      - name: Upload only synthetic screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: github-install-resume-renderer-proof
+          path: ${{ runner.temp }}/evidence/**/*.png
+          if-no-files-found: warn
+          retention-days: 3
