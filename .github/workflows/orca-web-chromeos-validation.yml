@@ -1,0 +1,72 @@
+name: Orca web ChromeOS shortcut proof (fork only)
+on:
+  push:
+    branches: [verify/orca-web-chromeos]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        variant: [before, after]
+    env:
+      CI: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Isolate production code and fixture
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          cp .github/orca-web-validation/native-browser-fixture.ts "$RUNNER_TEMP/"
+          cp .github/orca-web-validation/native-browser-fixture.cjs "$RUNNER_TEMP/"
+          if [[ "$VARIANT" == before ]]; then git checkout --detach 2449fc8b384324884618e0e44ce8f85995a8d721; else git checkout --detach HEAD^; fi
+          git diff --check 2449fc8b384324884618e0e44ce8f85995a8d721 HEAD
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          corepack enable
+          pnpm install --frozen-lockfile --network-concurrency=4 --child-concurrency=1
+      - name: Actual Chromium user-agent and keypress A/B
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          mkdir -p node_modules/.orca-web-proof "$RUNNER_TEMP/evidence"
+          cp "$RUNNER_TEMP/native-browser-fixture.ts" "$RUNNER_TEMP/native-browser-fixture.cjs" node_modules/.orca-web-proof/
+          pnpm exec esbuild node_modules/.orca-web-proof/native-browser-fixture.ts --bundle --platform=browser --format=iife --outfile=node_modules/.orca-web-proof/fixture.js
+          export CHROME_BINARY="$(command -v google-chrome || command -v chromium)"
+          "$CHROME_BINARY" --version
+          export PROOF_OUT="$RUNNER_TEMP/evidence"
+          node node_modules/.orca-web-proof/native-browser-fixture.cjs | tee "$PROOF_OUT/browser.log"
+      - name: Full repository changed-check gate (patched source)
+        if: matrix.variant == 'after'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm check:changed --base=2449fc8b384324884618e0e44ce8f85995a8d721 --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/evidence/check-changed.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: orca-web-chromeos-${{ matrix.variant }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 3
+          if-no-files-found: ignore
