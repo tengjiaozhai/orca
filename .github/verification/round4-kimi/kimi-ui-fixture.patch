@@ -1,0 +1,104 @@
+diff --git a/src/renderer/src/components/settings/advanced/uninstall/OrcaUninstallSection.fixture.tsx b/src/renderer/src/components/settings/advanced/uninstall/OrcaUninstallSection.fixture.tsx
+index 6706e5e1..eace1624 100644
+--- a/src/renderer/src/components/settings/advanced/uninstall/OrcaUninstallSection.fixture.tsx
++++ b/src/renderer/src/components/settings/advanced/uninstall/OrcaUninstallSection.fixture.tsx
+@@ -1,3 +1,4 @@
++import { i18n, loadRendererUiLanguage } from '@/i18n/i18n'
+ import { defineFixture } from '../../../../component-fixtures/component-fixture'
+ import type {
+   OrcaUninstallEntryState,
+@@ -223,3 +224,94 @@ export const partialFailure = defineFixture({
+   ),
+   interact: expand
+ })
++
++// TEMPORARY, evidence-only fixture appended to OrcaUninstallSection.fixture.tsx.
++// The plans below are serialized by the real Linux uninstall host, not hand-constructed.
++// Local host paths are collapsed to ~ by the real host itself.
++async function kimiEvidenceInteraction(
++  frame: HTMLElement,
++  language: 'zh-Hant' | 'en',
++  expected: string | null
++): Promise<void> {
++  await i18n.changeLanguage(await loadRendererUiLanguage(language))
++  await expand(frame)
++  if (expected !== null) {
++    const icon = [...frame.querySelectorAll<SVGElement>('svg[aria-label]')].find(
++      (element) => element.getAttribute('aria-label') === expected
++    )
++    if (!icon) {
++      throw new Error('Kimi uninstall detail was not rendered: ' + expected)
++    }
++    const trigger = icon.parentElement
++    if (!trigger) {
++      throw new Error('Kimi uninstall tooltip has no focus target')
++    }
++    trigger.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
++    const deadline = Date.now() + 3000
++    while (Date.now() < deadline) {
++      const tooltip = [...frame.ownerDocument.querySelectorAll('[data-slot="tooltip-content"]')].find(
++        (element) => element.textContent?.includes(expected)
++      )
++      if (tooltip) {
++        await new Promise((resolve) => setTimeout(resolve, 250))
++        return
++      }
++      await new Promise((resolve) => setTimeout(resolve, 50))
++    }
++    throw new Error('Kimi uninstall detail tooltip did not show: ' + expected)
++  }
++  const labels = [...frame.querySelectorAll('svg[aria-label]')].map((element) =>
++    element.getAttribute('aria-label')
++  )
++  if (!frame.textContent?.includes('Kimi') || !labels.includes(i18n.t('settings.uninstall.status.done', {defaultValue:'Done'}))) {
++    throw new Error('Expected successful Kimi uninstall row after real normal-control cleanup.')
++  }
++}
++
++export const kimiEvidenceBeforeUnsafeZhHant = defineFixture({
++  width: 760,
++  render: () => <Frame value={model({"installKind": "linux-appimage", "agents": [{"agent": "kimi", "paths": [{"path": "~/.kimi-code/config.toml", "orcaData": null}], "state": "error", "detail": "Could not safely update a hand-edited Orca hook. Check its [[hooks]] table in config.toml."}], "cliCommand": null, "backgroundService": null, "hookScripts": null, "hosts": [], "terminalDaemon": null, "otherOrcaBuildName": null, "appPath": null, "removeAppCommand": null}, 'done')} />,
++  interact: (frame) => kimiEvidenceInteraction(frame, "zh-Hant", "Could not safely update a hand-edited Orca hook. Check its [[hooks]] table in config.toml.")
++})
++
++export const kimiEvidenceBeforeIncompleteZhHant = defineFixture({
++  width: 760,
++  render: () => <Frame value={model({"installKind": "linux-appimage", "agents": [{"agent": "kimi", "paths": [{"path": "~/.kimi-code/config.toml", "orcaData": null}], "state": "error", "detail": "Could not verify Kimi hooks. Close the unfinished string or array in config.toml and try again."}], "cliCommand": null, "backgroundService": null, "hookScripts": null, "hosts": [], "terminalDaemon": null, "otherOrcaBuildName": null, "appPath": null, "removeAppCommand": null}, 'done')} />,
++  interact: (frame) => kimiEvidenceInteraction(frame, "zh-Hant", "Could not verify Kimi hooks. Close the unfinished string or array in config.toml and try again.")
++})
++
++export const kimiEvidenceBeforeNormalZhHant = defineFixture({
++  width: 760,
++  render: () => <Frame value={model({"installKind": "linux-appimage", "agents": [{"agent": "kimi", "paths": [{"path": "~/.kimi-code/config.toml", "orcaData": null}], "state": "removed", "detail": null}], "cliCommand": null, "backgroundService": null, "hookScripts": null, "hosts": [], "terminalDaemon": null, "otherOrcaBuildName": null, "appPath": null, "removeAppCommand": null}, 'done')} />,
++  interact: (frame) => kimiEvidenceInteraction(frame, "zh-Hant", null)
++})
++
++export const kimiEvidenceAfterUnsafeZhHant = defineFixture({
++  width: 760,
++  render: () => <Frame value={model({"installKind": "linux-appimage", "agents": [{"agent": "kimi", "paths": [{"path": "~/.kimi-code/config.toml", "orcaData": null}], "state": "error", "detail": "Could not safely update a hand-edited Orca hook. Check its [[hooks]] table in config.toml.", "detailCode": "kimiHookHandEdited"}], "cliCommand": null, "backgroundService": null, "hookScripts": null, "hosts": [], "terminalDaemon": null, "otherOrcaBuildName": null, "appPath": null, "removeAppCommand": null}, 'done')} />,
++  interact: (frame) => kimiEvidenceInteraction(frame, "zh-Hant", "無法安全更新手動編輯過的 Orca 掛鉤。請檢查 config.toml 中的 [[hooks]] 資料表。")
++})
++
++export const kimiEvidenceAfterUnsafeEn = defineFixture({
++  width: 760,
++  render: () => <Frame value={model({"installKind": "linux-appimage", "agents": [{"agent": "kimi", "paths": [{"path": "~/.kimi-code/config.toml", "orcaData": null}], "state": "error", "detail": "Could not safely update a hand-edited Orca hook. Check its [[hooks]] table in config.toml.", "detailCode": "kimiHookHandEdited"}], "cliCommand": null, "backgroundService": null, "hookScripts": null, "hosts": [], "terminalDaemon": null, "otherOrcaBuildName": null, "appPath": null, "removeAppCommand": null}, 'done')} />,
++  interact: (frame) => kimiEvidenceInteraction(frame, "en", "Could not safely update a hand-edited Orca hook. Check its [[hooks]] table in config.toml.")
++})
++
++export const kimiEvidenceAfterIncompleteZhHant = defineFixture({
++  width: 760,
++  render: () => <Frame value={model({"installKind": "linux-appimage", "agents": [{"agent": "kimi", "paths": [{"path": "~/.kimi-code/config.toml", "orcaData": null}], "state": "error", "detail": "Could not verify Kimi hooks. Close the unfinished string or array in config.toml and try again.", "detailCode": "kimiHookUnfinishedConfig"}], "cliCommand": null, "backgroundService": null, "hookScripts": null, "hosts": [], "terminalDaemon": null, "otherOrcaBuildName": null, "appPath": null, "removeAppCommand": null}, 'done')} />,
++  interact: (frame) => kimiEvidenceInteraction(frame, "zh-Hant", "無法驗證 Kimi 掛鉤。請先在 config.toml 中補齊尚未結束的字串或陣列，再試一次。")
++})
++
++export const kimiEvidenceAfterIncompleteEn = defineFixture({
++  width: 760,
++  render: () => <Frame value={model({"installKind": "linux-appimage", "agents": [{"agent": "kimi", "paths": [{"path": "~/.kimi-code/config.toml", "orcaData": null}], "state": "error", "detail": "Could not verify Kimi hooks. Close the unfinished string or array in config.toml and try again.", "detailCode": "kimiHookUnfinishedConfig"}], "cliCommand": null, "backgroundService": null, "hookScripts": null, "hosts": [], "terminalDaemon": null, "otherOrcaBuildName": null, "appPath": null, "removeAppCommand": null}, 'done')} />,
++  interact: (frame) => kimiEvidenceInteraction(frame, "en", "Could not verify Kimi hooks. Close the unfinished string or array in config.toml and try again.")
++})
++
++export const kimiEvidenceAfterNormalZhHant = defineFixture({
++  width: 760,
++  render: () => <Frame value={model({"installKind": "linux-appimage", "agents": [{"agent": "kimi", "paths": [{"path": "~/.kimi-code/config.toml", "orcaData": null}], "state": "removed", "detail": null}], "cliCommand": null, "backgroundService": null, "hookScripts": null, "hosts": [], "terminalDaemon": null, "otherOrcaBuildName": null, "appPath": null, "removeAppCommand": null}, 'done')} />,
++  interact: (frame) => kimiEvidenceInteraction(frame, "zh-Hant", null)
++})
