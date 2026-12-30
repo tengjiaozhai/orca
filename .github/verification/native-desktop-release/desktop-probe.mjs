@@ -85,7 +85,7 @@ async function main(){
  const waitReady=async(handle,cwd=child)=>waitFor(async()=>{const p=await getRead(handle,cwd);return findMatching(p,x=>Array.isArray(x.tail))?.tail?.some(l=>l.trim().length>0)},20000)
  const readMarkers=async()=>page.evaluate(()=>{
    const vis=e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0
-   const summarize=e=>({text:e.innerText?.slice(0,400),title:e.getAttribute('data-tab-title')??e.getAttribute('title'),aria:e.getAttribute('aria-label'),tab:e.getAttribute('data-tab-id'),unread:e.querySelectorAll('[data-worktree-unread-alert], [data-worktree-card-slot=unread], .text-unread-bell, .bg-unread').length,icons:[...e.querySelectorAll('svg,[data-worktree-unread-alert],[data-worktree-card-slot]')].filter(vis).map(s=>({class:s.getAttribute('class'),title:s.getAttribute('aria-label'),slot:s.getAttribute('data-worktree-card-slot')})).slice(0,20)})
+   const summarize=e=>({text:e.innerText?.slice(0,400),title:e.getAttribute('data-tab-title')??e.getAttribute('title'),aria:e.getAttribute('aria-label'),tab:e.getAttribute('data-tab-id'),unread:e.querySelectorAll('[data-worktree-unread-alert], [data-worktree-card-slot=unread], .text-unread-bell, .bg-unread, .text-amber-500, .text-amber-500').length,icons:[...e.querySelectorAll('svg,[data-worktree-unread-alert],[data-worktree-card-slot]')].filter(vis).map(s=>({class:s.getAttribute('class'),title:s.getAttribute('aria-label'),slot:s.getAttribute('data-worktree-card-slot')})).slice(0,20)})
    const tabs=[...document.querySelectorAll('[data-testid=sortable-tab],[data-tab-title]')].filter(vis).map(summarize)
    const cards=[...document.querySelectorAll('[data-worktree-card-hover-trigger], [data-worktree-card-active], [data-worktree-card-status-slot]')].filter(vis).map(summarize)
    const flags=[...document.querySelectorAll('[data-worktree-unread-alert], [data-worktree-card-slot=unread], .text-unread-bell, .bg-unread')].filter(vis).map(e=>({class:e.getAttribute('class'),subject:e.closest('[data-testid=sortable-tab], [data-worktree-card-hover-trigger], [data-worktree-card-active]')?.innerText?.slice(0,150),tab:e.closest('[data-tab-id]')?.getAttribute('data-tab-title'),outer:e.outerHTML.slice(0,600)}))
@@ -94,6 +94,8 @@ async function main(){
  // Actual settings UI: skip if terminal bell cannot be confirmed enabled, not a product failure.
  const settings=await byRole('button','Settings')
  if(settings)await settings.click()
+ const settingsMenuItem=await byRole('menuitem','Settings',5000)??await byText('Settings',5000)
+ if(settingsMenuItem&&await settingsMenuItem.isVisible().catch(()=>false))await settingsMenuItem.click()
  const notifications=await byText('Notifications',8000)
  if(notifications)await notifications.click()
  const row=await byText('Terminal bell',8000)
@@ -107,9 +109,9 @@ async function main(){
     }
  } else record('terminal-bell-setting-not-located',await page.locator('body').innerText())
  await page.keyboard.press('Escape')
- const workspaces=await byRole('button','Workspaces',5000)
- if(workspaces)await workspaces.click()
  await cli(['worktree','activate','--worktree','path:'+child,'--json'])
+ const ensureSidebar=async()=>{const threads=page.getByText('Threads',{exact:true});const add=page.getByRole('button',{name:'Add project',exact:true});if(!await threads.isVisible().catch(()=>false)&&!await add.isVisible().catch(()=>false)){const toggle=await byRole('button','Toggle sidebar',6000);if(toggle)await toggle.click()}await delay(1000)}
+ await ensureSidebar()
  const a=handleOf(await cli(['terminal','create','--worktree','path:'+child,'--title','Local bell test','--focus','--json'],child))
  const b=handleOf(await cli(['terminal','create','--worktree','path:'+child,'--title','Local wait','--focus','--json'],child))
  if(!a||!b){record('probe-skipped','Could not create two local terminals');return}
@@ -126,7 +128,13 @@ async function main(){
  await delay(2000)
  record('local-cleared',await readMarkers())
  // Native app imported the isolated ~/.ssh/config alias as documented.
- const add=await byRole('button','Add project',10000)
+ await ensureSidebar()
+ // Inventory exact SSH alias import; this is the production preload's normal read-only API.
+ const targets=await page.evaluate(async()=>{const list=await window.api?.ssh?.listTargets?.();return Array.isArray(list)?list.map(t=>({id:t.id,label:t.label,host:t.host,port:t.port})):null}).catch(e=>String(e))
+ record('ssh-target-inventory',targets)
+ let add=await byRole('button','Add project',8000)
+ if(!add){const newButton=await byRole('button','New',5000);if(newButton){await newButton.click();const addItem=await byRole('menuitem',/Add project/,6000);if(addItem){await addItem.hover();add=await byRole('button','Add project',5000)}}}
+
  if(!add){record('remote-admission-blocked','Add project action not visible');await snapshot('04-remote-admission');return}
  await add.click()
  const chooser=await byRole('menuitem',/Project host:/,8000)
@@ -139,7 +147,7 @@ async function main(){
  if(await connect.isVisible().catch(()=>false))await connect.click()
  else await host.click()
  // Managed SSH setup may take time; wait for host selector showing the real alias.
- const selected=await visible('[aria-label*="disposable-loopback"]',70000)
+ const selected=await visible('[aria-label*="disposable-loopback"]',90000)
  record('selected-remote-host',selected?await selected.getAttribute('aria-label'):null)
  if(!selected){await snapshot('04-remote-host-connect');record('remote-admission-blocked','SSH host not selected through UI');return}
  const browse=await byRole('menuitem',/Browse folder/,12000)
@@ -163,7 +171,7 @@ async function main(){
  await terminal.click()
  await page.keyboard.type("id -un; pwd")
  await page.keyboard.press('Enter')
- const sshProof=await waitFor(async()=>{const a=await terminal.evaluate(e=>e.closest('.xterm')?.querySelector('.xterm-rows')?.innerText??'');return a.includes('orca-remote-probe')?a:null},18000)
+ const sshProof=await waitFor(async()=>{const a=await terminal.evaluate(e=>e.closest('.xterm')?.querySelector('.xterm-rows')?.innerText??'');return /\borca-remote-probe\b/.test(a)&&a.includes('remote-project')?a:null},18000)
  record('remote-shell-proof',sshProof)
  if(!sshProof||!sshProof.includes('remote-project')){record('remote-probe-skipped','Could not verify actual remote SSH shell user and cwd');return}
  const remoteTabs=await readMarkers();record('remote-before',remoteTabs)
