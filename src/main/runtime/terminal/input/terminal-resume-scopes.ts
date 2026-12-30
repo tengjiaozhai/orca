@@ -39,7 +39,7 @@ export class TerminalResumeScopes {
     }
     const distroScope =
       process.platform !== 'win32' || pty.isWsl === false ? { wslDistro: null } : {}
-    const cwd = trustedCwd?.trim()
+    const cwd = trustedCwd?.trim() ? trustedCwd : undefined
     return cwd ? { cwd, ...distroScope } : distroScope
   }
 
