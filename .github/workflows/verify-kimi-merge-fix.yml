@@ -1,0 +1,104 @@
+name: Verify Kimi hook refusal localization (temporary)
+on:
+  push:
+    branches: [verify/95566-merge-fix-20261230]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 807a8f2bf8741b1b7c62fcc59fad1cfeb83d68db
+      PROD: b560ccb012fa2e40f320b46826365ebdfdb06038
+      TREE: 9af666a10cab94a002c20548ceeb1110db95146f
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Isolate source-only production commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PROD"
+          test "$(git rev-parse "$PROD^2")" = "$BASE"
+          test "$(git rev-parse "$PROD^{tree}")" = "$TREE"
+          proof="$RUNNER_TEMP/kimi-hook-proof"
+          mkdir -p "$proof/before" "$proof/after"
+          cp .github/verification/round4-kimi/{kimi-ui-fixture.patch,kimi-network-diagnostic.patch} "$proof/"
+          git checkout --detach "$PROD"
+          git diff --check "$BASE" "$PROD"
+          test -z "$(git status --porcelain)"
+          test "$(git diff --name-only "$BASE" "$PROD" | wc -l)" -eq 10
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - name: Prepare browser and CJK fonts
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null; then
+            echo "ORCA_FIXTURES_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          elif command -v chromium >/dev/null; then
+            echo "ORCA_FIXTURES_BROWSER=$(command -v chromium)" >> "$GITHUB_ENV"
+          else
+            pnpm exec playwright install --with-deps chromium --only-shell
+          fi
+          if [ -z "$(fc-list :lang=zh family)" ]; then
+            timeout 180s sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fi
+          test -n "$(fc-list :lang=zh family)"
+      - name: Actual uninstall component before and after with captured real host outcomes
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/kimi-hook-proof"
+          fixture=src/renderer/src/components/settings/advanced/uninstall/OrcaUninstallSection.fixture.tsx
+          runner=config/scripts/component-fixtures/fixture-page-runner.mjs
+          # V3 identified only a missing browser favicon. Serve the repository icon for this
+          # temporary fixture run; the production tree contains no favicon or harness change.
+          mkdir -p src/renderer/public
+          test ! -e src/renderer/public/favicon.ico
+          cp resources/build/icon.ico src/renderer/public/favicon.ico
+          trap 'rm -f src/renderer/public/favicon.ico' EXIT
+          git checkout --detach "$BASE"
+          git apply "$proof/kimi-ui-fixture.patch" "$proof/kimi-network-diagnostic.patch"
+          # Isolate bundled-dev cache by source revision; v2 reused it across the checkout switch.
+          rm -rf .cache/vite/fixtures .cache/fixtures/build
+          timeout 300s pnpm fixtures:shot '*OrcaUninstallSection:kimiEvidenceBefore*' --once --theme dark --out "$proof/before" 2>&1 | tee "$proof/before.log"
+          git restore --source="$BASE" -- "$fixture" "$runner"
+          git checkout --detach "$PROD"
+          git apply "$proof/kimi-ui-fixture.patch" "$proof/kimi-network-diagnostic.patch"
+          # Isolate bundled-dev cache by source revision; v2 reused it across the checkout switch.
+          rm -rf .cache/vite/fixtures .cache/fixtures/build
+          timeout 300s pnpm fixtures:shot '*OrcaUninstallSection:kimiEvidenceAfter*' --once --theme dark --out "$proof/after" 2>&1 | tee "$proof/after.log"
+          git restore --source="$PROD" -- "$fixture" "$runner"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          rm -f src/renderer/public/favicon.ico
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+          test "$(find "$proof/before" -name '*.png' | wc -l)" -eq 3
+          test "$(find "$proof/after" -name '*.png' | wc -l)" -eq 5
+          cmp "$proof"/before/*Normal*png "$proof"/after/*Normal*png
+      - name: Official changed-source check
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PROD"
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/kimi-hook-proof/changed-check.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: kimi-hook-refusal-i18n-proof-v4
+          path: |
+            ${{ runner.temp }}/kimi-hook-proof/**/*.png
+            ${{ runner.temp }}/kimi-hook-proof/*.log
+          retention-days: 7
+          if-no-files-found: error

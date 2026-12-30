@@ -1,0 +1,24 @@
+--- a/config/scripts/component-fixtures/fixture-page-runner.mjs
++++ b/config/scripts/component-fixtures/fixture-page-runner.mjs
+@@ -32,10 +32,20 @@
+         worker.onDropped()
+       }
+     })
++    page.on('response', (response) => {
++      if (response.status() >= 400) {
++        const message = `HTTP ${response.status()} ${response.request().resourceType()} ${response.url()}`
++        console.error('[fixture-network]', message)
++        worker.pageErrors.push(message)
++      }
++    })
+     page.on('pageerror', (error) => worker.pageErrors.push(error.message))
+     page.on('console', (message) => {
+       if (message.type() === 'error') {
+-        worker.pageErrors.push(message.text())
++        const location = message.location()
++        const detail = `${message.text()} at ${location.url}:${location.lineNumber}:${location.columnNumber}`
++        console.error('[fixture-console]', detail)
++        worker.pageErrors.push(detail)
+       }
+     })
+     return worker
