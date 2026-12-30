@@ -1,0 +1,165 @@
+name: Verify commit-action review fixes on native filesystems
+on:
+  push:
+    branches: [verify/96316-review-path-identity-20261231]
+permissions:
+  contents: read
+env:
+  BASE: 158429fc29e6ea2e344927a3947cd2a5c9c647df
+  PRODUCTION: 284cfaf526617df2fd6dda62693142725a85d22d
+  CI: '1'
+  NO_COLOR: '1'
+  ORCA_BACKGROUND_LAUNCH: '1'
+  ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+  GOMAXPROCS: '2'
+  RAYON_NUM_THREADS: '2'
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 12
+          persist-credentials: false
+      - name: Isolate verification and exact source-only review commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "$PRODUCTION^")" = "$BASE"
+          proof="$RUNNER_TEMP/pr96316-review-proof"
+          mkdir -p "$proof"
+          cp .github/verification/pr96316-review-proof/* "$proof/"
+          git checkout --detach "$PRODUCTION"
+          git diff --check "$BASE" HEAD
+          git rev-parse HEAD^{tree} > "$proof/production-tree"
+          git diff --name-only "$BASE" HEAD > "$proof/files"
+          ! grep -E '^\.github/(verification|workflows)/' "$proof/files"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Reproduce invalid UTF-8 and effective rename regressions before and after
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/pr96316-review-proof"
+          testfile="src/main/git/worktrees/checkout/commit-actions-real-git.test.ts"
+          for script in review-replay original-controls native-case-replay; do cp "$proof/$script.ts" ".$script.ts"; done
+          git show "$PRODUCTION:$testfile" > "$proof/added-regression.test.ts"
+          trap 'rm -f .review-replay.ts .original-controls.ts .native-case-replay.ts' EXIT
+          export TSX_TSCONFIG_PATH=config/tsconfig.node.json
+          export NODE_OPTIONS=--conditions=orca-source
+          git checkout --detach "$BASE"
+          timeout 90s node --import tsx .review-replay.ts before "$proof" | tee "$proof/review-before.json"
+          timeout 90s node --import tsx .native-case-replay.ts before "$proof" | tee "$proof/case-sensitive-before.json"
+          cp "$proof/added-regression.test.ts" "$testfile"
+          unset NODE_OPTIONS TSX_TSCONFIG_PATH
+          set +e
+          timeout 300s pnpm test "$testfile" --maxWorkers=2 -t 'refuses a commit containing a non-UTF-8 path|allows a clean Git-proven rename destination' > "$proof/baseline-regression.log" 2>&1
+          failed=$?
+          set -e
+          cat "$proof/baseline-regression.log"
+          test "$failed" -ne 0 && test "$failed" -ne 124
+          grep -Eq '2 failed|2 tests? failed' "$proof/baseline-regression.log"
+          grep -q 'AssertionError' "$proof/baseline-regression.log"
+          git restore "$testfile"
+          git checkout --detach "$PRODUCTION"
+          export TSX_TSCONFIG_PATH=config/tsconfig.node.json
+          export NODE_OPTIONS=--conditions=orca-source
+          timeout 90s node --import tsx .review-replay.ts after "$proof" | tee "$proof/review-after.json"
+          timeout 90s node --import tsx .original-controls.ts after "$proof" | tee "$proof/original-controls-after.json"
+          timeout 90s node --import tsx .native-case-replay.ts after "$proof" | tee "$proof/case-sensitive-after.json"
+          rm -f .review-replay.ts .original-controls.ts .native-case-replay.ts
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Official changed-source preflight including localization
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCTION"
+          test "$(git rev-parse HEAD^{tree})" = "$(cat "$RUNNER_TEMP/pr96316-review-proof/production-tree")"
+          git diff --exit-code
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/pr96316-review-proof/changed-check.log"
+          node config/scripts/localization/catalog-validation/verify-localization-catalogs.mjs 2>&1 | tee "$RUNNER_TEMP/pr96316-review-proof/catalog.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: review-linux-proof
+          path: |
+            ${{ runner.temp }}/pr96316-review-proof/*.log
+            ${{ runner.temp }}/pr96316-review-proof/*.json
+          retention-days: 7
+          if-no-files-found: error
+  native-case:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 12
+          persist-credentials: false
+      - name: Isolate native proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "$PRODUCTION^")" = "$BASE"
+          if [ "$RUNNER_OS" = Windows ]; then
+            root="$(cygpath -u "$RUNNER_TEMP")"
+          else
+            root="$RUNNER_TEMP"
+          fi
+          proof="$root/pr96316-review-proof"
+          mkdir -p "$proof"
+          cp .github/verification/pr96316-review-proof/* "$proof/"
+          printf 'PROOF_DIR=%s\n' "$proof" >> "$GITHUB_ENV"
+          git checkout --detach "$PRODUCTION"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - name: Native case-insensitive filesystem actual Git before and after
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          proof="$PROOF_DIR"
+          root="$proof/case-repos"
+          mkdir -p "$root"
+          # If a hosted macOS runner itself uses case-sensitive APFS, mount a disposable
+          # native case-insensitive APFS disk image. Never fake case behavior with config.
+          if [ "$RUNNER_OS" = macOS ] && ! node -e 'const f=require("fs"),p=require("path"),a=p.join(process.argv[1],"CASE-PROBE"),b=p.join(process.argv[1],"case-probe");f.writeFileSync(a,"probe");const ok=f.existsSync(b);f.unlinkSync(a);process.exit(ok?0:1)' "$root"; then
+            hdiutil create -size 192m -fs APFS -volname OrcaCaseProof -type SPARSE "$proof/native-case.sparseimage" >/dev/null
+            hdiutil attach -nobrowse -mountpoint "$root" "$proof/native-case.sparseimage" >/dev/null
+            trap 'hdiutil detach "$root" >/dev/null || true' EXIT
+          fi
+          script=".native-case-replay.ts"
+          cp "$proof/native-case-replay.ts" "$script"
+          export TSX_TSCONFIG_PATH=config/tsconfig.node.json
+          export NODE_OPTIONS=--conditions=orca-source
+          git checkout --detach "$BASE"
+          node --import tsx "$script" before "$root" | tee "$proof/native-case-before.json"
+          git checkout --detach "$PRODUCTION"
+          node --import tsx "$script" after "$root" | tee "$proof/native-case-after.json"
+          rm -f "$script"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-case-proof-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/pr96316-review-proof/native-case-*.json
+          retention-days: 7
+          if-no-files-found: error
