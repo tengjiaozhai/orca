@@ -1,7 +1,7 @@
-name: Verify updater localization (visible compositor A/B)
+name: Verify updater localization (official renderer fixture A/B)
 on:
   push:
-    branches: [verify/agent-cli-updater-prompt-i18n-v3]
+    branches: [verify/agent-cli-updater-prompt-i18n-v4]
 permissions:
   contents: read
 jobs:
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 8
+          fetch-depth: 12
           persist-credentials: false
       - name: Isolate proof from the exact production parent
         shell: bash
@@ -75,18 +75,30 @@ jobs:
           proof="$RUNNER_TEMP/orca-round4-i18n-proof"
           ln -s "$GITHUB_WORKSPACE/node_modules" "$proof/node_modules"
           timeout 60s pnpm exec bun "$proof/replay-ci.ts" | tee "$proof/replay.log"
-          timeout 300s node_modules/.bin/vite --config "$proof/vite.config.mts" --host 127.0.0.1 --port 48729 --strictPort > "$proof/vite.log" 2>&1 &
+          component="$GITHUB_WORKSPACE/src/renderer/src/components/agent-cli-update"
+          fixture="$component/AgentCliUpdaterPromptProof.fixture.tsx"
+          original="$component/AgentCliUpdateFailedDialog.round4-original.tsx"
+          sample="$component/AgentCliUpdaterPromptProof.round4-data.json"
+          test ! -e "$fixture" && test ! -e "$original" && test ! -e "$sample"
+          cp "$proof/real-fixture.tsx" "$fixture"
+          cp "$proof/ui-data.json" "$sample"
+          git show "$BASE:src/renderer/src/components/agent-cli-update/AgentCliUpdateFailedDialog.tsx" > "$original"
+          timeout 420s node_modules/.bin/vite --config config/vite.fixtures.config.ts --host 127.0.0.1 --port 48729 --strictPort > "$proof/vite.log" 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; rm -f "$fixture" "$original" "$sample"' EXIT
           for i in $(seq 1 120); do
-            curl -fs http://127.0.0.1:48729/ >/dev/null && break
+            curl -fs http://127.0.0.1:48729/fixtures.html >/dev/null && break
             if ! kill -0 "$server" 2>/dev/null; then cat "$proof/vite.log"; exit 1; fi
             sleep 1
           done
-          curl -fs http://127.0.0.1:48729/ >/dev/null
+          curl -fs http://127.0.0.1:48729/fixtures.html >/dev/null
           (cd "$proof" && timeout 300s xvfb-run -a -s '-screen 0 1440x900x24' node screenshot.mjs) | tee "$proof/screenshot.log"
           for shot in before-zh-Hant after-zh-Hant after-en legacy-zh-Hant; do test -s "$proof/$shot.png"; done
           ! cmp -s "$proof/before-zh-Hant.png" "$proof/after-zh-Hant.png"
+          kill "$server" 2>/dev/null || true
+          wait "$server" 2>/dev/null || true
+          rm -f "$fixture" "$original" "$sample"
+          test -z "$(git status --porcelain --untracked-files=all)"
       - name: Official check gate on exact production source commit
         shell: bash
         run: |
@@ -98,7 +110,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: agent-cli-updater-prompt-i18n-visible-proof
+          name: agent-cli-updater-prompt-i18n-official-fixture-proof
           path: |
             ${{ runner.temp }}/orca-round4-i18n-proof/*.png
             ${{ runner.temp }}/orca-round4-i18n-proof/*.log
