@@ -96,6 +96,10 @@ async function main(){
  const childSelector='path:'+childPath
  const childShow=worktree(await cli(['worktree','show','--worktree',childSelector,'--json']))
  record('initial-child-lineage',{parentId:parentShow.id,parentPath,childPath,child:childShow})
+ const liveParentAddress=childShow?.parent?.address
+ const liveParentViaAddress=liveParentAddress?worktree(await cli(['worktree','show','--environment',liveParentAddress.environment,'--worktree',liveParentAddress.worktree,'--json'])):null
+ record('live-parent-address-control',{address:liveParentAddress,expectedParentInstance:parentShow.instanceId,actualParentInstance:liveParentViaAddress?.instanceId,match:liveParentViaAddress?.instanceId===parentShow.instanceId})
+
  await cli(['worktree','set','--worktree','path:'+parentPath,'--display-name','Parent review renamed','--comment','ready for review','--workspace-status','in-review','--unread','--json'])
  const renamed=worktree(await cli(['worktree','show','--worktree','path:'+parentPath,'--json']))
  record('parent-metadata-control',{renamed})
@@ -111,6 +115,30 @@ async function main(){
  const removedParent=await cli(['worktree','rm','--worktree','path:'+parentPath,'--delete-branch','--json'])
  const childAfterParentRemoval=worktree(await cli(['worktree','show','--worktree',childSelector,'--json']))
  record('after-parent-removal',{removedParent,parentStillExists:existsSync(parentPath),childStillExists:existsSync(childPath),child:childAfterParentRemoval,git:git('worktree','list','--porcelain')})
+ // Read the historical parent route that the live child's actual JSON offers.
+ const historicAddress=childAfterParentRemoval?.parent?.address
+ const lookupAfterDelete=historicAddress?worktree(await cli(['worktree','show','--environment',historicAddress.environment,'--worktree',historicAddress.worktree,'--json'])):null
+ record('historical-parent-route',{address:historicAddress,lookupAfterDelete:lookupAfterDelete?.instanceId??null,originalParent:parentShow.instanceId,childParentInstance:childAfterParentRemoval?.workspaceLineage?.parentInstanceId})
+ // A normal next review workspace may reuse the same descriptive task name and branch after the old one was removed.
+ const recreatedReply=await cli(['worktree','create','--repo','id:'+entry.id,'--name','Parent review','--branch',parentBranch,'--base-branch','main','--setup','skip','--no-parent','--json'])
+ const recreatedPath=branchWorktree(parentBranch)
+ const recreated=worktree(recreatedReply)
+ const childAfterReuse=worktree(await cli(['worktree','show','--worktree',childSelector,'--json']))
+ const reuseAddress=childAfterReuse?.parent?.address
+ const lookupAfterReuse=reuseAddress?worktree(await cli(['worktree','show','--environment',reuseAddress.environment,'--worktree',reuseAddress.worktree,'--json'])):null
+ record('parent-name-reuse',{samePath:recreatedPath===parentPath,oldInstance:parentShow.instanceId,newInstance:recreated?.instanceId,childHistoricalParent:childAfterReuse?.workspaceLineage?.parentInstanceId,childLiveParentId:childAfterReuse?.parentWorktreeId,advertisedAddress:reuseAddress,lookupInstance:lookupAfterReuse?.instanceId??null})
+ // Start a sibling using the copyable parent route Orca reports for the existing child.
+ // This is a disposable worktree and no agent is launched. Compare recorded instance with original lineage.
+ if(recreated&&recreatedPath===parentPath&&recreated.instanceId!==parentShow.instanceId&&reuseAddress){
+   const siblingBranch='feature/sibling-review'
+   const siblingReply=await cli(['worktree','create','--repo','id:'+entry.id,'--name','Sibling review','--branch',siblingBranch,'--setup','skip','--parent-worktree',reuseAddress.worktree,'--json'])
+   const siblingPath=branchWorktree(siblingBranch)
+   const sibling=worktree(siblingReply)
+   record('follow-advertised-parent-as-sibling',{advertisedAddress:reuseAddress,originalParentInstance:parentShow.instanceId,newParentInstance:recreated.instanceId,childHistoricalParentInstance:childAfterReuse?.workspaceLineage?.parentInstanceId,siblingParentInstance:sibling?.workspaceLineage?.parentInstanceId,created:!!sibling,attachedToRecreated:sibling?.workspaceLineage?.parentInstanceId===recreated.instanceId})
+   if(siblingPath)await cli(['worktree','rm','--worktree','path:'+siblingPath,'--delete-branch','--json'])
+ }
+ if(recreatedPath)await cli(['worktree','rm','--worktree','path:'+recreatedPath,'--delete-branch','--json'])
+
  // Dirty child must not be deleted by a normal non-force remove.
  const protectedText='local unsaved-to-git work\n'
  writeFileSync(join(childPath,'probe.txt'),protectedText)

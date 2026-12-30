@@ -51,6 +51,6 @@ jobs:
         if: always()
         with:
           name: native-worktree-lifecycle
-          path: ${{ runner.temp }}/orca-desktop-release-proof/artifacts/
+          path: ${{ runner.temp }}/orca-worktree-lifecycle-proof/artifacts/
           retention-days: 7
           if-no-files-found: error
