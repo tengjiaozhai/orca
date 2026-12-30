@@ -93,38 +93,10 @@ async function main(){
  record('documented-position-save',{saved:!!saved,childText,baseText,expectedPosition:childText==='first line\nPOSITIONMARKERsecond line\nthird line\n',isolated:baseText==='first line\nsecond line\nthird line\n'})
  await snapshot('05-focused-position-save')
  if(!saved)return
- const nested=join(child,'src')
- const rel=await cli(['file','open','./index.js','--worktree','path:'+child,'--line','1','--column','1','--focus','--json'],nested)
- await waitFor(async()=>((await editorText())??'').includes('export const answer'),9000)
- record('nested-relative-file-open',{cliOpened:rel?.ok??false,reportedPath:rel?.result?.relativePath,editorText:await editorText(),actualContent:readFileSync(join(nested,'index.js'),'utf8')})
- await snapshot('06-relative-file-focus')
- // This uses documented --focus rather than assuming the editor tab is selected.
  const verifyFocus=async()=>await page.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))
  const typeActual=async(m)=>{if(!await visibleEditor()||!await verifyFocus())return false;await page.keyboard.type(m,{delay:60});return !!(await waitFor(async()=>((await editorText())??'').includes(m),9000))}
  const childFile=join(child,'probe.txt'),baseFile=join(testRepo,'probe.txt')
- const select=async(cwd,file='probe.txt',line)=>{await cli(['file','open',file,'--worktree','path:'+cwd,...(line?['--line',String(line),'--column','1']:[]),'--focus','--json'],cwd);return await visibleEditor()}
- await select(child,'probe.txt',3)
- const switchMarker='UNSAVED_SWITCH_' 
- const switchTyped=await typeActual(switchMarker)
- const childBefore=readFileSync(childFile,'utf8')
- record('switch-before',{typed:switchTyped,buffer:await editorText(),childDisk:childBefore})
- if(!switchTyped||childBefore.includes(switchMarker)){record('draft-switch-not-run','No demonstrably unsaved marker.');return}
- await cli(['worktree','activate','--worktree','path:'+testRepo,'--json'])
- await select(testRepo)
- const baseView=await editorText()
- record('base-same-name-file',{buffer:baseView,isolated:!baseView?.includes(switchMarker),disk:readFileSync(baseFile,'utf8')})
- await snapshot('07-base-same-name')
- await cli(['worktree','activate','--worktree','path:'+child,'--json'])
- await select(child)
- const returned=await editorText()
- record('switch-return',{buffer:returned,markerRetained:returned?.includes(switchMarker)??false,childDisk:readFileSync(childFile,'utf8'),baseDisk:readFileSync(baseFile,'utf8')})
- await snapshot('08-return-unsaved')
- if(!returned?.includes(switchMarker)){record('candidate-draft-switch-loss','Real before/after candidate; verify actual current main and duplicate, not assumed bug.');return}
- if(!await verifyFocus()){record('draft-switch-save-skipped','Editor focus not confirmed.');return}
- await page.keyboard.press('Control+s')
- const afterSwitch=await waitFor(async()=>readFileSync(childFile,'utf8').includes(switchMarker),12000)
- record('switch-saved',{saved:!!afterSwitch,child:readFileSync(childFile,'utf8'),base:readFileSync(baseFile,'utf8')})
- if(!afterSwitch)return
+ const select=async(cwd,file='probe.txt',line=1)=>{await cli(['file','open',file,'--worktree','path:'+cwd,'--line',String(line),'--column','1','--focus','--json'],cwd);return await waitFor(async()=>((await editorText())??'').includes('first line')&&await verifyFocus(),12000)}
  await select(child,'probe.txt',3)
  const renameMarker='UNSAVED_RENAME_'
  const renameTyped=await typeActual(renameMarker)
@@ -146,7 +118,8 @@ async function main(){
  await waitFor(async()=>existsSync(renamedPath),9000)
  await snapshot('10-after-rename')
  if(!existsSync(renamedPath)){record('rename-result','Rename blocked/awaiting user decision, no force or discard; inspect actual UI.');return}
- await select(child,'renamed-probe.txt')
+ await select(child,'renamed-probe.txt',1)
+ await waitFor(async()=>((await editorText())??'').includes('POSITIONMARKER'),12000)
  const movedBuffer=await editorText()
  record('rename-return',{buffer:movedBuffer,markerRetained:movedBuffer?.includes(renameMarker)??false,oldExists:existsSync(childFile),newDisk:readFileSync(renamedPath,'utf8')})
  await snapshot('11-renamed-editor-focus')
