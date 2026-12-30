@@ -76,61 +76,70 @@ async function main(){
 
  const dismiss=page.getByRole('button',{name:'Dismiss update',exact:true})
  if(await dismiss.isVisible().catch(()=>false))await dismiss.click()
- const childSelector='path:'+child, baseSelector='path:'+testRepo
+ const selector='path:'+child
  const handleOf=v=>findMatching(v,x=>typeof x.handle==='string'&&x.handle.startsWith('term_'))?.handle??null
- const listHandles=v=>{const out=[];for(const row of v?.result?.terminals??[]){if(typeof row.handle==='string')out.push(row.handle)}return out}
- const readTail=v=>findMatching(v,x=>Array.isArray(x.tail))?.tail??[]
- const getTerminal=async(handle,quiet=false)=>cli(['terminal','show','--terminal',handle,'--json'],child,quiet)
- const getRead=async(handle,quiet=false)=>cli(['terminal','read','--terminal',handle,'--json'],child,quiet)
- const send=async(handle,cmd,cwd=child)=>cli(['terminal','send','--terminal',handle,'--text',cmd,'--enter','--json'],cwd)
- const marker=async(handle,where,file,text)=>{const sent=await send(handle,"printf '%s\\n' '"+text+"' > '"+file+"'",where);return !!sent&&!!(await waitFor(async()=>existsSync(join(where,file))&&readFileSync(join(where,file),'utf8')===text+'\n',12000))}
- const a=handleOf(await cli(['terminal','create','--worktree',childSelector,'--title','Runner A','--focus','--json'],child))
- if(!a){record('terminal-probe-skipped','No actual handle from terminal create');return}
- const aReady=await waitFor(async()=>{const p=await getRead(a,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
- record('first-shell-ready',aReady??false)
- const first=await marker(a,child,'terminal-a.txt','terminal-a-live')
- record('first-terminal-command',{first,content:existsSync(join(child,'terminal-a.txt'))?readFileSync(join(child,'terminal-a.txt'),'utf8'):null})
- if(!first)return
- const split=await cli(['terminal','split','--terminal',a,'--direction','horizontal','--json'],child)
- const b=handleOf(split)
- if(!b||a===b){record('terminal-probe-skipped','No distinct split handle returned');return}
- await waitFor(async()=>{const p=await getRead(b,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
- const second=await marker(b,child,'terminal-b.txt','terminal-b-live')
- const listSplit=await cli(['terminal','list','--worktree',childSelector,'--include-visual-layouts','--json'],child)
- record('split-shells',{a,b,second,list:listSplit})
- await snapshot('04-terminal-split')
- if(!second)return
- await cli(['terminal','rename','--terminal',a,'--title','Renamed runner','--json'],child)
- await cli(['terminal','set-pane-title','--terminal',b,'--title','Split shell','--json'],child)
- await cli(['terminal','switch','--terminal',b,'--json'],child)
- const renamedA=await getTerminal(a),renamedB=await getTerminal(b)
- record('rename-pane-and-tab',{renamedA,renamedB})
- await snapshot('05-terminal-names-and-focus')
- const c=handleOf(await cli(['terminal','create','--worktree',childSelector,'--title','Separate tab','--focus','--json'],child))
- if(!c||c===a||c===b){record('terminal-probe-skipped','No distinct third terminal handle');return}
- await waitFor(async()=>{const p=await getRead(c,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
- const third=await marker(c,child,'terminal-c.txt','terminal-c-live')
- if(!third)return
- const closed=await cli(['terminal','close','--terminal',b,'--json'],child)
- const afterClose=await cli(['terminal','list','--worktree',childSelector,'--include-visual-layouts','--json'],child)
- const aAfterClose=await marker(a,child,'a-after-close.txt','a-survived-split-close')
- const cAfterClose=await marker(c,child,'c-after-close.txt','c-survived-split-close')
- record('close-one-split',{closed,afterClose,handles:listHandles(afterClose),aAfterClose,cAfterClose})
- await snapshot('06-one-split-closed')
- if(!closed||!aAfterClose||!cAfterClose){record('possible-terminal-close-isolation-defect','Inspect native terminal results and current source before concluding.');return}
- // A separate, normal shell in the base workspace is a control for closing all child terminals.
- const d=handleOf(await cli(['terminal','create','--worktree',baseSelector,'--title','Base control','--json'],testRepo))
- if(!d){record('terminal-control-skipped','No base terminal handle');return}
- await waitFor(async()=>{const p=await getRead(d,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
- const baseLive=await marker(d,testRepo,'base-before-close.txt','base-control-live')
- if(!baseLive)return
- const all=await cli(['terminal','close','--worktree',childSelector,'--all','--json'],child)
- const childFinal=await cli(['terminal','list','--worktree',childSelector,'--json'],child)
- const baseFinal=await cli(['terminal','list','--worktree',baseSelector,'--json'],testRepo)
- const baseAfter=await marker(d,testRepo,'base-after-close.txt','base-survived-other-worktree-close')
- record('close-child-worktree-only',{all,childFinal,baseFinal,baseAfter})
- await snapshot('07-child-worktree-closed')
- if(!baseAfter)record('possible-worktree-close-isolation-defect','Inspect actual native results and current source before concluding.')
+ const send=async(handle,cmd)=>cli(['terminal','send','--terminal',handle,'--text',cmd,'--enter','--json'],child)
+ const a=handleOf(await cli(['terminal','create','--worktree',selector,'--title','File link verification','--focus','--json'],child))
+ if(!a){record('probe-skipped','Terminal not created');return}
+ await waitFor(async()=>{const p=await cli(['terminal','read','--terminal',a,'--json'],child,true);return findMatching(p,x=>Array.isArray(x.tail))?.tail?.some(l=>l.trim().length>0)},20000)
+ mkdirSync(join(child,'nested'),{recursive:true})
+ writeFileSync(join(child,'probe.txt'),'ROOT_WORKTREE_MARKER\nroot second line\n')
+ writeFileSync(join(child,'nested','probe.txt'),'NESTED_WORKTREE_MARKER\nnested second line\n')
+ async function findVisibleRow(label){
+   return page.evaluate(label=>{
+     const terminals=[...document.querySelectorAll('.xterm')].filter(t=>t.getBoundingClientRect().width>0&&t.getBoundingClientRect().height>0)
+     const info=[]
+     for(const t of terminals){
+       const screen=t.querySelector('.xterm-screen'), box=screen?.getBoundingClientRect()
+       if(!box||!box.width||!box.height)continue;
+       for(const type of ['.xterm-rows > div','.xterm-accessibility-tree > div']){
+         const rows=[...t.querySelectorAll(type)]
+         const texts=rows.map(r=>r.textContent?.trim()??'')
+         const i=texts.findIndex(x=>x===label)
+         info.push({type,count:rows.length,tail:texts.slice(-8),screen:{x:box.x,y:box.y,width:box.width,height:box.height}})
+         if(i>=0){const r=rows[i].getBoundingClientRect();const y=r.height>0&&r.top>=box.top-2&&r.bottom<=box.bottom+2?r.top+r.height/2:box.y+(i+0.5)*box.height/rows.length
+           if(y>=box.top&&y<=box.bottom)return {x:box.x+15,y,type,index:i,label,info}
+         }
+       }
+     }
+     return {info}
+   },label)
+ }
+ async function clickFile(label,expected){
+   const row=await waitFor(async()=>{const v=await findVisibleRow(label);return v.x!=null?v:null},20000)
+   record('terminal-link-row-'+label,row??await findVisibleRow(label))
+   if(!row){record('probe-skipped','Actual visible terminal row could not be located, no navigation result claimed');return null}
+   await page.mouse.move(row.x,row.y)
+   // Wait for hover's async file-existence lookup to complete naturally; no forced scheduling.
+   const hover=await waitFor(async()=>page.evaluate(({x,y})=>{const hit=document.elementFromPoint(x,y);return hit?{cursor:getComputedStyle(hit).cursor,tag:hit.tagName,classes:hit.className?.toString()}:null},row),4000)
+   record('terminal-link-hover-'+label,hover)
+   await delay(750)
+   await page.keyboard.down('Control')
+   try{await page.mouse.click(row.x,row.y)}finally{await page.keyboard.up('Control')}
+   const editor=await waitFor(async()=>page.evaluate(()=>{
+      const editor=[...document.querySelectorAll('.monaco-editor,.cm-editor')].filter(e=>e.getBoundingClientRect().width&&e.getBoundingClientRect().height)
+      const strings=editor.map(e=>e.innerText)
+      const body=document.body.innerText
+      return strings.length?{strings,body:body.slice(-4000)}:body.includes('ROOT_WORKTREE_MARKER')||body.includes('NESTED_WORKTREE_MARKER')?{strings:[],body:body.slice(-4000)}:null
+   }),15000)
+   const result={expected,editor,body:(await page.locator('body').innerText()).slice(-4000)}
+   record('terminal-link-result-'+label,result)
+   return result
+ }
+ await send(a,"printf '%s:%s\\n' probe.txt 1")
+ const control=await clickFile('probe.txt:1','ROOT_WORKTREE_MARKER')
+ if(!control||!JSON.stringify(control.editor??control.body).includes('ROOT_WORKTREE_MARKER')){record('probe-skipped','Root control did not verify file navigation');return}
+ // Reactivate the same actual shell. Normal cd and prompt output, no fabricated OSC or state mutation.
+ await cli(['terminal','switch','--terminal',a,'--json'],child)
+ await send(a,"cd nested; pwd")
+ const pwd=await waitFor(async()=>{const p=await cli(['terminal','read','--terminal',a,'--json'],child,true);const lines=findMatching(p,x=>Array.isArray(x.tail))?.tail??[];return lines.some(l=>l.trim()===join(child,'nested'))?lines:null},15000)
+ record('actual-shell-cwd',pwd)
+ if(!pwd){record('probe-skipped','Normal cd was not confirmed via actual shell pwd');return}
+ await send(a,"printf '%s:%s\\n' probe.txt 2")
+ const nested=await clickFile('probe.txt:2','NESTED_WORKTREE_MARKER')
+ if(nested&&JSON.stringify(nested.editor??nested.body).includes('NESTED_WORKTREE_MARKER'))record('terminal-file-link-result','Nested relative-file navigation correct')
+ else if(nested)record('potential-relative-cwd-navigation','Link click did not display expected nested content; inspect editor route, root control, and main source before issue.')
+
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));process.exitCode=1}
 finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}}
