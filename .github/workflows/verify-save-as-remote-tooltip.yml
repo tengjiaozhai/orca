@@ -1,0 +1,96 @@
+name: Verify remote Save as folder tooltip
+on:
+  push:
+    branches: [verify/96081-remote-save-as-tooltip]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 1a493abf8e2b5ca4a9946a1c3acdb4aa5f8edfde
+      PROD: 44babe0bdc952cb4acff3eef9db16ccc7cfccbde
+      TREE: 45a7ef3f9e3229dccfc3b475c4608279c8e3e237
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Isolate actual production source
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/save-as-proof"
+          mkdir -p "$proof"
+          cp .github/verification/save-as-tooltip/* "$proof/"
+          git checkout --detach "$PROD"
+          test "$(git rev-parse "$PROD^")" = "$BASE"
+          test "$(git rev-parse "$PROD^{tree}")" = "$TREE"
+          test "$(git diff --name-only "$BASE" HEAD | wc -l)" -eq 1
+          git diff --check "$BASE" HEAD
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - name: Actual renderer with real mouse hit testing and Save route controls
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/save-as-proof"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$proof/node_modules"
+          if command -v google-chrome >/dev/null; then
+            export ORCA_BROWSER_EXECUTABLE="$(command -v google-chrome)"
+          elif command -v chromium >/dev/null; then
+            export ORCA_BROWSER_EXECUTABLE="$(command -v chromium)"
+          else
+            node node_modules/playwright-core/cli.js install chromium --only-shell
+          fi
+          export PROOF_DIR="$proof"
+          component=src/renderer/src/components/editor/panel/untitled-rename
+          fixture="$component/SaveAsTooltipProof.fixture.tsx"
+          original="$component/UntitledFileRenameDialog.proof-original.tsx"
+          test ! -e "$fixture" && test ! -e "$original"
+          cp "$proof/SaveAsTooltipProof.fixture.tsx" "$fixture"
+          git show "$BASE:$component/UntitledFileRenameDialog.tsx" > "$original"
+          favicon=src/renderer/public/favicon.ico
+          made_favicon=0
+          if [ ! -e "$favicon" ]; then mkdir -p src/renderer/public; cp resources/build/icon.ico "$favicon"; made_favicon=1; fi
+          timeout 420s node_modules/.bin/vite --config config/vite.fixtures.config.ts --host 127.0.0.1 --port 48729 --strictPort > "$proof/vite.log" 2>&1 &
+          server=$!
+          cleanup() { kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; rm -f "$fixture" "$original"; if [ "$made_favicon" = 1 ]; then rm -f "$favicon"; fi; }
+          trap cleanup EXIT
+          for i in $(seq 1 120); do
+            curl -fs http://127.0.0.1:48729/fixtures.html >/dev/null && break
+            if ! kill -0 "$server" 2>/dev/null; then cat "$proof/vite.log"; exit 1; fi
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:48729/fixtures.html >/dev/null
+          (cd "$proof" && timeout 300s xvfb-run -a node screenshot.mjs) | tee "$proof/render.log"
+          test -s "$proof/remoteBefore.png" && test -s "$proof/remoteAfter.png"
+          ! cmp -s "$proof/remoteBefore.png" "$proof/remoteAfter.png"
+          cleanup
+          trap - EXIT
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Official changed-source check
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PROD"
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/save-as-proof/changed-check.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: save-as-remote-tooltip-proof
+          path: |
+            ${{ runner.temp }}/save-as-proof/*.png
+            ${{ runner.temp }}/save-as-proof/*.log
+            ${{ runner.temp }}/save-as-proof/proof.json
+          retention-days: 7
+          if-no-files-found: error
