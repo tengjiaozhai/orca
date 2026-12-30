@@ -1,7 +1,7 @@
-name: Verify native Orca terminal shell lifecycle on isolated Linux CI
+name: Verify native Orca SSH terminal bell on isolated Linux CI
 on:
   push:
-    branches: [verify/native-terminal-lifecycle-20261231]
+    branches: [verify/native-ssh-bell-20261231]
 permissions:
   contents: read
 jobs:
@@ -33,7 +33,7 @@ jobs:
           echo "b51c933fc5cf390a9c09bf60f6c7333188e9b01584a3dab59ebe940e958beafd  $deb" | sha256sum --check | tee "$PROBE_ROOT/artifacts/release-checksum.txt"
           dpkg-deb -f "$deb" Package Version Architecture | tee "$PROBE_ROOT/artifacts/package-metadata.txt"
           sudo apt-get update -qq
-          sudo apt-get install -y "$deb" xvfb xauth dbus-x11
+          sudo apt-get install -y "$deb" xvfb xauth dbus-x11 openssh-server
           dpkg-query -W -f='${Package} ${Version}\n' orca-ide | tee "$PROBE_ROOT/artifacts/installed-version.txt"
           desktop="$(dpkg -L orca-ide | grep '/applications/.*\.desktop$' | head -1)"
           test -n "$desktop"
@@ -42,6 +42,53 @@ jobs:
           test -x "$app"
           printf 'PROBE_APP=%s\n' "$app" >> "$GITHUB_ENV"
           npm install --prefix "$PROBE_ROOT/playwright" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+      - name: Set up a disposable SSH host confined to loopback
+        shell: bash
+        run: |
+          set -euo pipefail
+          localhome="$PROBE_ROOT/home"
+          sshroot="$PROBE_ROOT/ssh-private"
+          mkdir -p "$localhome/.ssh" "$sshroot"
+          chmod 700 "$localhome/.ssh" "$sshroot"
+          ssh-keygen -q -t ed25519 -N '' -f "$localhome/.ssh/id_ed25519"
+          ssh-keygen -q -t ed25519 -N '' -f "$sshroot/host_ed25519"
+          sudo useradd -m -s /bin/bash orca-remote-probe
+          # Authentication is key-only; unlock this disposable account without retaining a password.
+          openssl rand -hex 32 | sed 's/^/orca-remote-probe:/' | sudo chpasswd
+          sudo install -d -m 700 -o orca-remote-probe -g orca-remote-probe /home/orca-remote-probe/.ssh
+          sudo install -m 600 -o orca-remote-probe -g orca-remote-probe "$localhome/.ssh/id_ed25519.pub" /home/orca-remote-probe/.ssh/authorized_keys
+          sudo install -d -m 755 /run/sshd
+          cat > "$sshroot/sshd_config" <<EOF
+          Port 22222
+          ListenAddress 127.0.0.1
+          HostKey $sshroot/host_ed25519
+          PidFile $sshroot/sshd.pid
+          AllowUsers orca-remote-probe
+          PubkeyAuthentication yes
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PermitRootLogin no
+          StrictModes yes
+          AllowTcpForwarding yes
+          X11Forwarding no
+          UsePAM yes
+          Subsystem sftp internal-sftp
+          EOF
+          sudo /usr/sbin/sshd -t -f "$sshroot/sshd_config"
+          sudo /usr/sbin/sshd -f "$sshroot/sshd_config" -E "$sshroot/sshd.log"
+          printf '[127.0.0.1]:22222 %s\n' "$(cut -d' ' -f1,2 "$sshroot/host_ed25519.pub")" > "$localhome/.ssh/known_hosts"
+          cat > "$localhome/.ssh/config" <<EOF
+          Host disposable-loopback
+            HostName 127.0.0.1
+            User orca-remote-probe
+            Port 22222
+            IdentityFile $localhome/.ssh/id_ed25519
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile $localhome/.ssh/known_hosts
+          EOF
+          chmod 600 "$localhome/.ssh/config" "$localhome/.ssh/known_hosts"
+          ssh -F "$localhome/.ssh/config" disposable-loopback 'set -eu; test "$(id -un)" = orca-remote-probe; mkdir -p "$HOME/remote-project"; cd "$HOME/remote-project"; git init -qb main; git config user.name "SSH disposable test"; git config user.email "ssh-test@example.invalid"; echo "native remote bell fixture" > README.md; git add README.md; git commit -qm seed; printf "verified ssh user=%s cwd=%s\n" "$(id -un)" "$PWD"' | tee "$PROBE_ROOT/artifacts/ssh-proof.txt"
       - name: Launch installed desktop with hidden renderers on a disposable Xvfb display
         shell: bash
         run: |
@@ -50,7 +97,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: native-terminal-lifecycle
+          name: native-ssh-bell
           path: ${{ runner.temp }}/orca-desktop-release-proof/artifacts/
           retention-days: 7
           if-no-files-found: error
