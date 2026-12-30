@@ -173,10 +173,10 @@ export function MobileBotGroupItems({
   )
 
   let body: ReactNode
-  if (!online) {
-    body = <MobileOfflineState hostName={hostName} />
-  } else if (!allRead) {
-    body = failed ? (
+  if (!allRead) {
+    body = !online ? (
+      <MobileOfflineState hostName={hostName} />
+    ) : failed ? (
       <MobileLoadErrorState
         error={read.error}
         title={t('bots.items.readFailedTitle', 'Couldn’t load items')}
@@ -218,6 +218,7 @@ export function MobileBotGroupItems({
       />
     )
   } else {
+    const disabled = failed || !online
     const row = (item: BotItem, id: BotItemGroupId, answers?: (open: () => void) => ReactNode) => {
       const owner = ownerOf.get(item.uid)
       return (
@@ -229,7 +230,7 @@ export function MobileBotGroupItems({
           unseen={isUnseen(item)}
           checked={null}
           now={now}
-          disabled={failed}
+          disabled={disabled}
           owner={mobileGroupOwnerBadge(owner, itemSourceOf(item))}
           onPress={() =>
             walk.open(item, botItemWalkOf(visibleGroups, visibleGroups.closed.length, item.uid))
@@ -243,6 +244,7 @@ export function MobileBotGroupItems({
     }
     // Offline is shown elsewhere; remote members aren't read on the phone yet so don't claim all-clear.
     const allClear =
+      online &&
       fresh &&
       botIds === null &&
       !needsYouOnly &&
@@ -264,7 +266,7 @@ export function MobileBotGroupItems({
               ownerOf={ownerOfAsk}
               items={visibleGroups.needs_you}
               now={now}
-              disabled={failed}
+              disabled={disabled}
               renderItem={(item, answers) => row(item, id, answers)}
               onOpenAsk={openAsk}
               client={client}
@@ -280,7 +282,7 @@ export function MobileBotGroupItems({
                 id === 'closed' ? Math.max(closedTotal, groups.closed.length) : groups[id].length
               }
               onMoreClosed={
-                id === 'closed' && !needsYouOnly && moreClosed.length > 0
+                id === 'closed' && online && !failed && !needsYouOnly && moreClosed.length > 0
                   ? async () => {
                       await Promise.all(moreClosed.map((more) => more()))
                     }
