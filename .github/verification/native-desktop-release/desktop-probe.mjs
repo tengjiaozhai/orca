@@ -76,61 +76,107 @@ async function main(){
 
  const dismiss=page.getByRole('button',{name:'Dismiss update',exact:true})
  if(await dismiss.isVisible().catch(()=>false))await dismiss.click()
- const childSelector='path:'+child, baseSelector='path:'+testRepo
+ const visible=async(sel,ms=12000)=>waitFor(async()=>{const x=page.locator(sel).filter({visible:true}).first();return await x.isVisible().catch(()=>false)?x:null},ms)
+ const byRole=async(role,name,ms=12000)=>waitFor(async()=>{const x=page.getByRole(role,{name}).filter({visible:true}).first();return await x.isVisible().catch(()=>false)?x:null},ms)
+ const byText=async(name,ms=12000)=>waitFor(async()=>{const x=page.getByText(name,{exact:true}).filter({visible:true}).first();return await x.isVisible().catch(()=>false)?x:null},ms)
  const handleOf=v=>findMatching(v,x=>typeof x.handle==='string'&&x.handle.startsWith('term_'))?.handle??null
- const listHandles=v=>{const out=[];for(const row of v?.result?.terminals??[]){if(typeof row.handle==='string')out.push(row.handle)}return out}
- const readTail=v=>findMatching(v,x=>Array.isArray(x.tail))?.tail??[]
- const getTerminal=async(handle,quiet=false)=>cli(['terminal','show','--terminal',handle,'--json'],child,quiet)
- const getRead=async(handle,quiet=false)=>cli(['terminal','read','--terminal',handle,'--json'],child,quiet)
  const send=async(handle,cmd,cwd=child)=>cli(['terminal','send','--terminal',handle,'--text',cmd,'--enter','--json'],cwd)
- const marker=async(handle,where,file,text)=>{const sent=await send(handle,"printf '%s\\n' '"+text+"' > '"+file+"'",where);return !!sent&&!!(await waitFor(async()=>existsSync(join(where,file))&&readFileSync(join(where,file),'utf8')===text+'\n',12000))}
- const a=handleOf(await cli(['terminal','create','--worktree',childSelector,'--title','Runner A','--focus','--json'],child))
- if(!a){record('terminal-probe-skipped','No actual handle from terminal create');return}
- const aReady=await waitFor(async()=>{const p=await getRead(a,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
- record('first-shell-ready',aReady??false)
- const first=await marker(a,child,'terminal-a.txt','terminal-a-live')
- record('first-terminal-command',{first,content:existsSync(join(child,'terminal-a.txt'))?readFileSync(join(child,'terminal-a.txt'),'utf8'):null})
- if(!first)return
- const split=await cli(['terminal','split','--terminal',a,'--direction','horizontal','--json'],child)
- const b=handleOf(split)
- if(!b||a===b){record('terminal-probe-skipped','No distinct split handle returned');return}
- await waitFor(async()=>{const p=await getRead(b,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
- const second=await marker(b,child,'terminal-b.txt','terminal-b-live')
- const listSplit=await cli(['terminal','list','--worktree',childSelector,'--include-visual-layouts','--json'],child)
- record('split-shells',{a,b,second,list:listSplit})
- await snapshot('04-terminal-split')
- if(!second)return
- await cli(['terminal','rename','--terminal',a,'--title','Renamed runner','--json'],child)
- await cli(['terminal','set-pane-title','--terminal',b,'--title','Split shell','--json'],child)
+ const getRead=async(handle,cwd=child)=>cli(['terminal','read','--terminal',handle,'--json'],cwd,true)
+ const waitReady=async(handle,cwd=child)=>waitFor(async()=>{const p=await getRead(handle,cwd);return findMatching(p,x=>Array.isArray(x.tail))?.tail?.some(l=>l.trim().length>0)},20000)
+ const readMarkers=async()=>page.evaluate(()=>{
+   const vis=e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0
+   const summarize=e=>({text:e.innerText?.slice(0,400),title:e.getAttribute('data-tab-title')??e.getAttribute('title'),aria:e.getAttribute('aria-label'),tab:e.getAttribute('data-tab-id'),unread:e.querySelectorAll('[data-worktree-unread-alert], [data-worktree-card-slot=unread], .text-unread-bell, .bg-unread').length,icons:[...e.querySelectorAll('svg,[data-worktree-unread-alert],[data-worktree-card-slot]')].filter(vis).map(s=>({class:s.getAttribute('class'),title:s.getAttribute('aria-label'),slot:s.getAttribute('data-worktree-card-slot')})).slice(0,20)})
+   const tabs=[...document.querySelectorAll('[data-testid=sortable-tab],[data-tab-title]')].filter(vis).map(summarize)
+   const cards=[...document.querySelectorAll('[data-worktree-card-hover-trigger], [data-worktree-card-active], [data-worktree-card-status-slot]')].filter(vis).map(summarize)
+   const flags=[...document.querySelectorAll('[data-worktree-unread-alert], [data-worktree-card-slot=unread], .text-unread-bell, .bg-unread')].filter(vis).map(e=>({class:e.getAttribute('class'),subject:e.closest('[data-testid=sortable-tab], [data-worktree-card-hover-trigger], [data-worktree-card-active]')?.innerText?.slice(0,150),tab:e.closest('[data-tab-id]')?.getAttribute('data-tab-title'),outer:e.outerHTML.slice(0,600)}))
+   return {tabs,cards,flags,body:document.body.innerText.slice(0,4000)}
+ })
+ // Actual settings UI: skip if terminal bell cannot be confirmed enabled, not a product failure.
+ const settings=await byRole('button','Settings')
+ if(settings)await settings.click()
+ const notifications=await byText('Notifications',8000)
+ if(notifications)await notifications.click()
+ const row=await byText('Terminal bell',8000)
+ if(row){
+    const switchState=await row.evaluate(e=>{let p=e;for(let i=0;i<5&&p;i++,p=p.parentElement){const s=p.querySelector('[role=switch],button[aria-checked],input[type=checkbox]');if(s)return {checked:s.getAttribute('aria-checked')??String(s.checked),text:p.innerText}}return null})
+    record('terminal-bell-setting',switchState)
+    if(switchState?.checked==='false'){
+       const button=row.locator('xpath=ancestor::*[.//*[@role="switch"]][1]').getByRole('switch')
+       if(await button.count()===1)await button.click()
+       record('terminal-bell-setting-after',await row.evaluate(e=>{let p=e;for(let i=0;i<5&&p;i++,p=p.parentElement){const s=p.querySelector('[role=switch],button[aria-checked],input[type=checkbox]');if(s)return {checked:s.getAttribute('aria-checked')??String(s.checked),text:p.innerText}}return null}))
+    }
+ } else record('terminal-bell-setting-not-located',await page.locator('body').innerText())
+ await page.keyboard.press('Escape')
+ const workspaces=await byRole('button','Workspaces',5000)
+ if(workspaces)await workspaces.click()
+ await cli(['worktree','activate','--worktree','path:'+child,'--json'])
+ const a=handleOf(await cli(['terminal','create','--worktree','path:'+child,'--title','Local bell test','--focus','--json'],child))
+ const b=handleOf(await cli(['terminal','create','--worktree','path:'+child,'--title','Local wait','--focus','--json'],child))
+ if(!a||!b){record('probe-skipped','Could not create two local terminals');return}
+ await waitReady(a);await waitReady(b)
+ await cli(['terminal','switch','--terminal',a,'--json'],child)
+ record('local-before',await readMarkers())
+ await send(a,"sleep 5; printf '\\a'; printf 'LOCAL_BELL_COMPLETED\\n'")
  await cli(['terminal','switch','--terminal',b,'--json'],child)
- const renamedA=await getTerminal(a),renamedB=await getTerminal(b)
- record('rename-pane-and-tab',{renamedA,renamedB})
- await snapshot('05-terminal-names-and-focus')
- const c=handleOf(await cli(['terminal','create','--worktree',childSelector,'--title','Separate tab','--focus','--json'],child))
- if(!c||c===a||c===b){record('terminal-probe-skipped','No distinct third terminal handle');return}
- await waitFor(async()=>{const p=await getRead(c,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
- const third=await marker(c,child,'terminal-c.txt','terminal-c-live')
- if(!third)return
- const closed=await cli(['terminal','close','--terminal',b,'--json'],child)
- const afterClose=await cli(['terminal','list','--worktree',childSelector,'--include-visual-layouts','--json'],child)
- const aAfterClose=await marker(a,child,'a-after-close.txt','a-survived-split-close')
- const cAfterClose=await marker(c,child,'c-after-close.txt','c-survived-split-close')
- record('close-one-split',{closed,afterClose,handles:listHandles(afterClose),aAfterClose,cAfterClose})
- await snapshot('06-one-split-closed')
- if(!closed||!aAfterClose||!cAfterClose){record('possible-terminal-close-isolation-defect','Inspect native terminal results and current source before concluding.');return}
- // A separate, normal shell in the base workspace is a control for closing all child terminals.
- const d=handleOf(await cli(['terminal','create','--worktree',baseSelector,'--title','Base control','--json'],testRepo))
- if(!d){record('terminal-control-skipped','No base terminal handle');return}
- await waitFor(async()=>{const p=await getRead(d,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
- const baseLive=await marker(d,testRepo,'base-before-close.txt','base-control-live')
- if(!baseLive)return
- const all=await cli(['terminal','close','--worktree',childSelector,'--all','--json'],child)
- const childFinal=await cli(['terminal','list','--worktree',childSelector,'--json'],child)
- const baseFinal=await cli(['terminal','list','--worktree',baseSelector,'--json'],testRepo)
- const baseAfter=await marker(d,testRepo,'base-after-close.txt','base-survived-other-worktree-close')
- record('close-child-worktree-only',{all,childFinal,baseFinal,baseAfter})
- await snapshot('07-child-worktree-closed')
- if(!baseAfter)record('possible-worktree-close-isolation-defect','Inspect actual native results and current source before concluding.')
+ const done=await waitFor(async()=>{const p=await getRead(a);const tail=findMatching(p,x=>Array.isArray(x.tail))?.tail??[];return tail.some(l=>l.trim()==='LOCAL_BELL_COMPLETED')?tail:null},16000)
+ record('local-real-bell-output',done)
+ await delay(2000)
+ record('local-after',await readMarkers())
+ await cli(['terminal','switch','--terminal',a,'--json'],child)
+ await delay(2000)
+ record('local-cleared',await readMarkers())
+ // Native app imported the isolated ~/.ssh/config alias as documented.
+ const add=await byRole('button','Add project',10000)
+ if(!add){record('remote-admission-blocked','Add project action not visible');await snapshot('04-remote-admission');return}
+ await add.click()
+ const chooser=await byRole('menuitem',/Project host:/,8000)
+ const chooserAny=chooser??await visible('[aria-label^="Project host:"]',8000)
+ if(!chooserAny){record('remote-admission-blocked','Project host menu not visible');await snapshot('04-remote-admission');return}
+ await chooserAny.hover()
+ const host=await byRole('menuitem',/disposable-loopback/,12000)
+ if(!host){record('remote-admission-blocked','Pre-imported test SSH alias not present');await snapshot('04-remote-host-menu');return}
+ const connect=host.getByRole('button',{name:'Connect',exact:true})
+ if(await connect.isVisible().catch(()=>false))await connect.click()
+ else await host.click()
+ // Managed SSH setup may take time; wait for host selector showing the real alias.
+ const selected=await visible('[aria-label*="disposable-loopback"]',70000)
+ record('selected-remote-host',selected?await selected.getAttribute('aria-label'):null)
+ if(!selected){await snapshot('04-remote-host-connect');record('remote-admission-blocked','SSH host not selected through UI');return}
+ const browse=await byRole('menuitem',/Browse folder/,12000)
+ if(!browse){record('remote-admission-blocked','No Browse folder on selected remote host');return}
+ await browse.click()
+ const hostPath=await visible('#server-project-path',12000)
+ if(!hostPath){const enter=await byText('Enter host path',8000);if(enter)await enter.click()}
+ const input=hostPath??await visible('#server-project-path',12000)
+ if(!input){await snapshot('05-remote-project-dialog');record('remote-admission-blocked','No supported host path entry; remote browse may use different dialog');return}
+ await input.fill('/home/orca-remote-probe/remote-project')
+ const addGit=await byRole('button','Add Git Project',12000)
+ if(!addGit){record('remote-admission-blocked','Add Git Project control not available');return}
+ await addGit.click()
+ const remote=await byRole('button',/remote-project/,60000)??await byText('remote-project',10000)
+ record('remote-project-visible',!!remote)
+ if(!remote){await snapshot('06-remote-project');record('remote-admission-blocked','Actual remote project not visible after normal add');return}
+ await remote.click()
+ await snapshot('06-remote-project')
+ const terminal=await visible('.xterm-screen',40000)
+ if(!terminal){record('remote-probe-skipped','No visible real terminal in remote project');return}
+ await terminal.click()
+ await page.keyboard.type("id -un; pwd")
+ await page.keyboard.press('Enter')
+ const sshProof=await waitFor(async()=>{const a=await terminal.evaluate(e=>e.closest('.xterm')?.querySelector('.xterm-rows')?.innerText??'');return a.includes('orca-remote-probe')?a:null},18000)
+ record('remote-shell-proof',sshProof)
+ if(!sshProof||!sshProof.includes('remote-project')){record('remote-probe-skipped','Could not verify actual remote SSH shell user and cwd');return}
+ const remoteTabs=await readMarkers();record('remote-before',remoteTabs)
+ // Use actual terminal UI and another workspace, exactly the reporter's alternative.
+ await page.keyboard.type("sleep 5; printf '\\a'; printf 'SSH_BELL_COMPLETED\\n'")
+ await page.keyboard.press('Enter')
+ await cli(['worktree','activate','--worktree','path:'+child,'--json'])
+ await delay(9000)
+ record('remote-after-away',await readMarkers())
+ // Observe tab marker without clicking terminal through host's workspace navigation; read may clear as expected.
+ const remoteAgain=await byRole('button',/remote-project/,8000)??await byText('remote-project',8000)
+ if(remoteAgain){await remoteAgain.click();await delay(1500);record('remote-cleared',await readMarkers());record('remote-completion-visible',await page.locator('body').innerText())}
+
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));process.exitCode=1}
 finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}}
