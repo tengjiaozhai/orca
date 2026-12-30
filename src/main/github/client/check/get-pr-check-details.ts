@@ -29,6 +29,7 @@ import {
 } from './check-details-admission-lifetime'
 import { snapshotCheckJobLogExecution } from './check-job-log-execution'
 import { isCheckRunsPermissionDenied } from './rest-pr-check-pages'
+import { mapCheckRunRESTConclusion, mapCheckStatus } from '../../api/github-read-response'
 
 export async function getPRCheckDetails(
   repoPath: string,
@@ -159,10 +160,13 @@ export async function getPRCheckDetails(
       await waitPrevious()
     }
 
+    const checkStatus = nullableString(checkRun?.status)
     return {
       name: nullableString(checkRun?.name) ?? args.checkName ?? 'Check',
-      status: nullableString(checkRun?.status),
-      conclusion: nullableString(checkRun?.conclusion),
+      status: checkStatus ? mapCheckStatus(checkStatus) : null,
+      conclusion: checkStatus
+        ? mapCheckRunRESTConclusion(checkStatus, nullableString(checkRun?.conclusion))
+        : null,
       url: nullableString(checkRun?.html_url) ?? args.url ?? null,
       detailsUrl,
       startedAt: nullableString(checkRun?.started_at),
