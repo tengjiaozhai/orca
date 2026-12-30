@@ -85,7 +85,7 @@ async function main(){
  }
  const visibleEditor=async()=>await waitFor(async()=>{const e=page.locator('.monaco-editor:visible').first();return await e.isVisible()?e:null},18000)
  const editorText=async()=>await page.locator('.monaco-editor:visible .view-lines').first().innerText({timeout:5000}).catch(()=>null)
- const typeMarker=async(marker)=>{const editor=await visibleEditor();if(!editor)return false;await editor.click({timeout:7000});await page.keyboard.press('Control+End');await page.keyboard.press('Enter');await page.keyboard.type(marker);return (await editorText())?.includes(marker)??false}
+ const typeMarker=async(marker)=>{const editor=await visibleEditor();if(!editor)return false;const line=editor.locator('.view-line').first();if(await line.isVisible().catch(()=>false))await line.click({timeout:7000});else await editor.click({timeout:7000});const focus=await page.evaluate(()=>({tag:document.activeElement?.tagName,className:String(document.activeElement?.className??''),inMonaco:!!document.activeElement?.closest('.monaco-editor')}));record('editor-focus',focus);if(!focus.inMonaco)return false;await page.keyboard.press('Control+End');await page.keyboard.press('Enter');await page.keyboard.type(marker,{delay:60});return !!(await waitFor(async()=>((await editorText())??'').includes(marker),9000))}
  await chooseFileTab('probe.txt')
  let editor=await visibleEditor()
  await snapshot('04-workspace-file-open')
@@ -126,7 +126,7 @@ async function main(){
  const row=page.locator('[data-file-explorer-row]').filter({has:page.getByText('probe.txt',{exact:true})}).first()
  if(!await row.isVisible().catch(()=>false)){record('rename-probe-skipped','No visible explorer file row.');return}
  await row.click({button:'right',timeout:5000})
- const menu=page.getByRole('menuitem',{name:/^Rename\\b/i}).first()
+ const menu=page.getByRole('menuitem',{name:/^Rename\b/i}).first()
  await snapshot('08-explorer-rename-menu')
  if(!await menu.isVisible().catch(()=>false)){record('rename-probe-skipped','Rename action not present in actual menu.');await page.keyboard.press('Escape');return}
  await menu.click({timeout:5000})
