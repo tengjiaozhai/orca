@@ -13,7 +13,7 @@ const pixels=async(page,buf)=>page.evaluate(async data=>{
   return {width:im.width,height:im.height,colors:colors.size,light,min,max,top:[...colors.entries()].sort((a,b)=>b[1]-a[1]).slice(0,6)};
 },buf.toString('base64'));
 const diagnostic=async(page)=>page.evaluate(()=>{
- const pick=(el)=>{if(!el)return null;const c=getComputedStyle(el),r=el.getBoundingClientRect();return {name:el.tagName,slot:el.getAttribute('data-slot'),cls:el.className,rect:[r.x,r.y,r.width,r.height],color:c.color,bg:c.backgroundColor,opacity:c.opacity,visibility:c.visibility,display:c.display,z:c.zIndex,filter:c.filter,animation:c.animationName,transform:c.transform,pointerEvents:c.pointerEvents}};
+ const pick=(el)=>{if(!el)return null;const c=getComputedStyle(el),r=el.getBoundingClientRect();return {name:el.tagName,slot:el.getAttribute('data-slot'),cls:el.className,rect:[r.x,r.y,r.width,r.height],color:c.color,bg:c.backgroundColor,opacity:c.opacity,visibility:c.visibility,display:c.display,z:c.zIndex,position:c.position,filter:c.filter,animation:c.animationName,transform:c.transform,pointerEvents:c.pointerEvents}};
  const el=document.querySelector('[data-slot="dialog-content"]');const r=el?.getBoundingClientRect();
  const pre=el?.querySelector('pre'); const textRange=document.createRange(); if(pre)textRange.selectNodeContents(pre);
  const textRect=textRange.getBoundingClientRect(); const ancestors=[];for(let p=el;p;p=p.parentElement)ancestors.push(pick(p));
@@ -27,16 +27,18 @@ try {
  for(const [version,locale] of [['before','zh-Hant'],['after','zh-Hant'],['after','en'],['legacy','zh-Hant']]){
   const context=await browser.newContext({viewport:{width:1280,height:800},deviceScaleFactor:1,locale:locale==='en'?'en-US':'zh-TW'});const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
   const tag=version+'-'+locale;
-  await page.goto('http://127.0.0.1:48729/?version='+version+'&locale='+locale,{timeout:100000,waitUntil:'domcontentloaded'});
+  const fixtureName=version==='before'?'beforeZhHant':version==='legacy'?'legacyZhHant':locale==='en'?'afterEn':'afterZhHant';
+  await page.goto('http://127.0.0.1:48729/fixtures.html?id=agent-cli-update/AgentCliUpdaterPromptProof:'+fixtureName+'&theme=dark',{timeout:100000,waitUntil:'domcontentloaded'});
   const expected=version==='before'||version==='legacy'||locale==='en'?"Stopped because the updater asked a question Orca can't answer.":'更新程式提出 Orca 無法回答的問題，因此已停止。';
   const dialog=page.getByRole('dialog').filter({has:page.locator('pre').filter({hasText:expected})});
   await dialog.waitFor({state:'visible',timeout:90000});
-  await page.waitForFunction(()=>document.documentElement.dataset.fixtureState==='ready',{timeout:15000});
+  await page.waitForFunction(()=>document.documentElement.dataset.fixtureState==='ready',null,{timeout:30000});
+  await page.waitForFunction(expected=>document.documentElement.lang.toLowerCase()===expected.toLowerCase(),locale,{timeout:30000});
   await page.locator('pre').evaluate(el=>{el.scrollTop=el.scrollHeight});
   await page.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
   await page.waitForTimeout(800); const body=await page.locator('body').innerText();
   assert.ok(body.includes(expected)); assert.ok(body.includes('Install anyways?'));assert.ok(body.includes('kilo upgrade'));assert.equal(errors.length,0,errors.join('\n'));
-  const dom=await diagnostic(page); console.log(tag,'paint diagnostic',JSON.stringify(dom));
+  const dom=await diagnostic(page); console.log(tag,'paint diagnostic',JSON.stringify(dom)); const [x,y,w,h]=dom.ancestors[0].rect;assert.equal(dom.ancestors[0].position,'fixed','Real production Tailwind utilities must compile');assert.ok(x>=0&&y>=0&&x+w<=1281&&y+h<=801,'Dialog must be inside viewport');assert.ok(dom.hit.length>0,'Dialog must participate in paint hit testing');
   const cdp=await context.newCDPSession(page);
   const full=await page.screenshot({path:tag+'-full.png',timeout:20000});const fullStats=await pixels(page,full);
   const clip=await dialog.boundingBox();assert.ok(clip&&clip.width>200&&clip.height>150);
