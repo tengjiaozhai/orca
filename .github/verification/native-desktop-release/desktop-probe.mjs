@@ -22,14 +22,7 @@ git('init','-qb','main');git('config','user.name','Desktop Test');git('config','
 writeFileSync(join(testRepo,'README.md'),'# Disposable Orca project\n\nA native desktop verification fixture.\n')
 writeFileSync(join(testRepo,'probe.txt'),'first line\nsecond line\nthird line\n')
 mkdirSync(join(testRepo,'src'),{recursive:true});writeFileSync(join(testRepo,'src','index.js'),'export const answer = 42\n')
-const bom=Buffer.from([0xef,0xbb,0xbf]);
-const fixtures=[
- {name:'bom-crlf.ps1',prefix:bom,sep:'\r\n',lines:['# ordinary PowerShell script','Write-Output "你好"','# third line']},
- {name:'plain-crlf.txt',prefix:Buffer.alloc(0),sep:'\r\n',lines:['first line','second line','third line']},
- {name:'bom-lf.txt',prefix:bom,sep:'\n',lines:['first line','second line','third line']}
-];
-for(const fi of fixtures){fi.initial=Buffer.concat([fi.prefix,Buffer.from(fi.lines.join(fi.sep)+fi.sep)]);writeFileSync(join(testRepo,fi.name),fi.initial)}
-git('config','core.autocrlf','false');git('add','-A');git('commit','-qm','seed test repository')
+git('add','-A');git('commit','-qm','seed test repository')
 let app,browser,page
 async function snapshot(name){
  const text=await page.locator('body').innerText({timeout:5000}).catch(e=>String(e))
@@ -78,34 +71,78 @@ async function main(){
  const child=paths.find(p=>resolve(p)!==testRepo)
  if(!created||!child||!existsSync(join(child,'probe.txt'))){record('workspace-not-created','Expected real second Git worktree missing.');return}
  await cli(['worktree','list','--repo','id:'+entry.id,'--json'])
- await cli(['worktree','activate','--worktree','path:'+child,'--json'])
+ // Genuine same-window file drag between two ordinary workspaces, with same relative filename but different contents.
+ const childFile=join(child,'probe.txt'),baseFile=join(testRepo,'probe.txt')
+ const childBefore=readFileSync(childFile,'utf8');writeFileSync(baseFile,'base project line\nbase second line\nbase third line\n')
+ const baseBefore=readFileSync(baseFile,'utf8')
+ const show=async path=>findMatching(await cli(['worktree','show','--worktree','path:'+path,'--json'],path),x=>typeof x.id==='string'&&x.path===path)
+ const baseInfo=await show(testRepo),childInfo=await show(child)
+ if(!baseInfo?.id||!childInfo?.id){record('move-not-ready','No IDs of actual worktrees');return}
+ const rows=()=>page.locator('[data-worktree-row-key]:visible')
+ const targetRow=page.locator('[data-worktree-row-key][data-worktree-id='+JSON.stringify(baseInfo.id)+']:visible').first()
+ if(!await targetRow.isVisible().catch(()=>false)){
+  const workspaces=page.getByRole('button',{name:'Workspaces',exact:true})
+  if(await workspaces.isVisible().catch(()=>false))await workspaces.click()
+ }
+ if(!await waitFor(async()=>targetRow.isVisible(),15000)){record('move-sidebar-not-ready',{visibleRows:await rows().allTextContents()});await snapshot('04-move-sidebar-missing');return}
  const lines=()=>page.locator('.monaco-editor:visible .view-lines .view-line')
  const normal=async()=>((await lines().allTextContents()).join('\n')).replace(/\u00a0/g,' ')
- const row=name=>page.locator('[data-file-explorer-row]').filter({has:page.getByText(name,{exact:true})}).first()
- const marker=' EDITMARKER'
- for(const fi of fixtures){
-   const p=join(child,fi.name),before=readFileSync(p)
-   if(!before.equals(fi.initial)){record('encoding-checkout-control-fail',{name:fi.name,before:before.toString('hex'),expected:fi.initial.toString('hex')});continue}
-   const visible=await waitFor(async()=>await row(fi.name).isVisible(),18000)
-   if(!visible){record('encoding-row-not-ready',{name:fi.name});continue}
-   await row(fi.name).dblclick()
-   const target=await waitFor(async()=>{const x=lines().filter({hasText:fi.lines[2]}).first();return await x.isVisible()?x:null},25000)
-   if(!target){record('encoding-editor-not-ready',{name:fi.name,buffer:await normal()});continue}
-   await target.click()
-   if(!await page.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))){record('encoding-focus-not-ready',{name:fi.name});continue}
-   await page.keyboard.press('End')
-   await page.keyboard.type(marker,{delay:90})
-   const expectedLine=fi.lines[2]+marker
-   const visibleMarker=await waitFor(async()=>((await normal()).includes(expectedLine)),12000)
-   record('encoding-actual-draft',{name:fi.name,visibleMarker:!!visibleMarker,buffer:await normal(),diskStillInitial:readFileSync(p).equals(fi.initial)})
-   if(!visibleMarker||!readFileSync(p).equals(fi.initial)){record('encoding-harness-incomplete',{name:fi.name});continue}
-   await page.keyboard.press('Control+s')
-   const saved=await waitFor(async()=>readFileSync(p).includes(Buffer.from(marker)),15000)
-   const after=readFileSync(p),expected=Buffer.concat([fi.prefix,Buffer.from([...fi.lines.slice(0,2),expectedLine].join(fi.sep)+fi.sep)])
-   const hasBOM=after.subarray(0,3).equals(bom)
-   record('encoding-save-result',{name:fi.name,saved:!!saved,exact:after.equals(expected),bomBefore:fi.prefix.length===3,bomAfter:hasBOM,before:before.toString('hex'),after:after.toString('hex'),expected:expected.toString('hex'),baseUnchanged:readFileSync(join(testRepo,fi.name)).equals(fi.initial)})
-   await snapshot('encoding-'+fi.name)
- }
+ const strip=id=>page.locator('[data-tab-group-strip-id][data-worktree-id='+JSON.stringify(id)+']:visible').first()
+ await cli(['worktree','activate','--worktree','path:'+testRepo,'--json'])
+ await cli(['file','open','probe.txt','--worktree','path:'+testRepo,'--line','1','--column','1','--focus','--json'],testRepo)
+ if(!await waitFor(async()=>((await normal()).includes('base second line')),15000)){record('move-base-file-not-ready',await normal());return}
+ const baseTab=strip(baseInfo.id).locator('[data-tab-id]').filter({hasText:'probe.txt'}).first()
+ const baseTabId=await baseTab.getAttribute('data-tab-id').catch(()=>null)
+ if(!baseTabId){record('move-base-tab-not-ready','No actual same-name target tab');return}
+ await cli(['worktree','activate','--worktree','path:'+child,'--json'])
+ await cli(['file','open','probe.txt','--worktree','path:'+child,'--line','2','--column','1','--focus','--json'],child)
+ const line=await waitFor(async()=>{const l=lines().filter({hasText:'second line'}).first();return await l.isVisible()?l:null},15000)
+ if(!line){record('move-child-file-not-ready',await normal());return}
+ await line.click()
+ if(!await page.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))){record('move-focus-not-ready','Visible Monaco input not confirmed');return}
+ await page.keyboard.press('End');const marker=' MOVEDRAFTMARKER';await page.keyboard.type(marker,{delay:90})
+ const draft=await waitFor(async()=>((await normal()).includes('second line'+marker)),12000)
+ record('move-before',{visible:!!draft,buffer:await normal(),childDisk:readFileSync(childFile,'utf8'),baseDisk:readFileSync(baseFile,'utf8'),baseTabId})
+ if(!draft||readFileSync(childFile,'utf8')!==childBefore)return
+ const sourceTab=strip(childInfo.id).locator('[data-tab-id]').filter({hasText:'probe.txt'}).first()
+ const sourceId=await sourceTab.getAttribute('data-tab-id').catch(()=>null)
+ const tabBox=await sourceTab.boundingBox().catch(()=>null),rowBox=await targetRow.boundingBox().catch(()=>null)
+ record('move-geometry',{sourceId,baseTabId,tabBox,rowBox,sourceTitle:await sourceTab.getAttribute('title').catch(()=>null)})
+ if(!sourceId||sourceId===baseTabId||!tabBox||!rowBox){record('move-geometry-incomplete','No two distinct actual visible file tabs/row');return}
+ await snapshot('05-before-actual-drag')
+ let pressed=false
+ try{
+  const sx=tabBox.x+tabBox.width/2,sy=tabBox.y+tabBox.height/2
+  await page.mouse.move(sx,sy);await page.mouse.down();pressed=true
+  await page.mouse.move(sx+Math.min(20,tabBox.width/4),sy,{steps:5})
+  await page.mouse.move(rowBox.x+rowBox.width/2,rowBox.y+rowBox.height/2,{steps:20})
+  const targetStrip=await waitFor(async()=>await strip(baseInfo.id).isVisible()?strip(baseInfo.id):null,8000)
+  if(!targetStrip){record('move-hold-preview-not-ready','Target stripe never became visible');await page.keyboard.press('Escape');return}
+  const targetBox=await targetStrip.boundingBox()
+  const visibleBase=targetStrip.locator('[data-tab-id]').filter({hasText:'probe.txt'}).first()
+  const baseBox=await visibleBase.boundingBox().catch(()=>null)
+  record('move-target-preview',{targetBox,baseBox,body:(await page.locator('body').innerText()).slice(0,1000)})
+  if(!targetBox||!baseBox){record('move-drop-not-ready','No actual tab strip/target existing tab');await page.keyboard.press('Escape');return}
+  const x=Math.min(targetBox.x+targetBox.width-20,baseBox.x+baseBox.width+12),y=baseBox.y+baseBox.height/2
+  await page.mouse.move(x,y,{steps:15});await page.mouse.up();pressed=false
+ }finally{if(pressed)await page.mouse.up()}
+ const dest=strip(baseInfo.id)
+ const moved=await waitFor(async()=>{const e=dest.locator('[data-tab-id='+JSON.stringify(sourceId)+']:visible');return await e.count()===1?e:null},15000)
+ await snapshot('06-after-actual-drop')
+ const tabDetails=await dest.locator('[data-tab-id]').evaluateAll(es=>es.map(e=>({id:e.getAttribute('data-tab-id'),title:e.getAttribute('title'),text:(e.innerText??'').trim()}))).catch(()=>[])
+ record('move-postdrop-tabs',{movedSourceIdPresent:!!moved,tabDetails,sourceId,baseTabId})
+ if(!moved){record('move-not-established','No observed transferred tab ID; no defect claim');return}
+ await moved.click()
+ const returned=await waitFor(async()=>((await normal()).includes('second line'+marker)),15000)
+ const observed=await normal();record('move-draft-after-drop',{retained:!!returned,buffer:observed,childDisk:readFileSync(childFile,'utf8'),baseDisk:readFileSync(baseFile,'utf8')})
+ if(!returned){record('candidate-move-draft-loss',{observed,tabDetails,sourceId});return}
+ const retainedLine=lines().filter({hasText:'second line'+marker}).first()
+ await retainedLine.click()
+ if(!await page.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))){record('move-save-not-ready','Input focus not observed');return}
+ await page.keyboard.press('Control+s')
+ await waitFor(async()=>readFileSync(childFile,'utf8').includes(marker)||readFileSync(baseFile,'utf8').includes(marker),15000)
+ record('move-draft-save',{child:readFileSync(childFile,'utf8'),base:readFileSync(baseFile,'utf8'),sourceFileSaved:readFileSync(childFile,'utf8')===childBefore.replace('second line','second line'+marker),baseUnchanged:readFileSync(baseFile,'utf8')===baseBefore})
+ await snapshot('07-after-moved-file-save')
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));process.exitCode=1}
 finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}}
