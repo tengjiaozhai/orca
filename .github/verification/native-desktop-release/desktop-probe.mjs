@@ -73,85 +73,64 @@ async function main(){
  await cli(['worktree','list','--repo','id:'+entry.id,'--json'])
  // The UI is activated via a normal public CLI command, in a fully isolated CI display.
  await cli(['worktree','activate','--worktree','path:'+child,'--json'])
- await cli(['file','open','probe.txt','--worktree','path:'+child,'--json'],child)
+
  const dismiss=page.getByRole('button',{name:'Dismiss update',exact:true})
  if(await dismiss.isVisible().catch(()=>false))await dismiss.click()
- const chooseFileTab=async(name)=>{
-   const tab=page.locator('[data-tab-id]').filter({hasText:name}).first()
-   if(await tab.isVisible().catch(()=>false)){await tab.click({timeout:5000});return true}
-   const row=page.locator('[data-file-explorer-row]').filter({has:page.getByText(name,{exact:true})}).first()
-   if(await row.isVisible().catch(()=>false)){await row.click({timeout:5000});return true}
-   return false
- }
- const visibleEditor=async()=>await waitFor(async()=>{const e=page.locator('.monaco-editor:visible').first();return await e.isVisible()?e:null},18000)
- const editorText=async()=>await page.locator('.monaco-editor:visible .view-lines').first().innerText({timeout:5000}).catch(()=>null)
- const typeMarker=async(marker)=>{const editor=await visibleEditor();if(!editor)return false;await editor.click({timeout:7000});await page.keyboard.press('Control+End');await page.keyboard.press('Enter');await page.keyboard.type(marker);return (await editorText())?.includes(marker)??false}
- await chooseFileTab('probe.txt')
- let editor=await visibleEditor()
- await snapshot('04-workspace-file-open')
- if(!editor){record('native-file-save','No visible editor after selecting file tab or explorer; not claiming an edit.');return}
- const editMarker='native-desktop-marker'
- const typed=await typeMarker(editMarker)
- record('native-edit-visible',{typed,text:await editorText()})
- if(!typed){record('native-file-save','Actual editor marker not visible; not attempting later actions.');return}
- await page.keyboard.press('Control+s')
- const saved=await waitFor(async()=>readFileSync(join(child,'probe.txt'),'utf8').includes(editMarker),12000)
- record('native-file-save',{saved:!!saved,childContent:readFileSync(join(child,'probe.txt'),'utf8'),baseContent:readFileSync(join(testRepo,'probe.txt'),'utf8')})
- assert.equal(readFileSync(join(testRepo,'probe.txt'),'utf8'),'baseline line\n','Base worktree changed while editing child')
- await snapshot('05-workspace-after-edit')
- if(!saved)return
- // Ordinary unsaved editor work followed by selecting another worktree and returning.
- const switchMarker='unsaved-switch-marker'
- const typedSwitch=await typeMarker(switchMarker)
- const beforeSwitchDisk=readFileSync(join(child,'probe.txt'),'utf8')
- record('before-switch',{typed:typedSwitch,buffer:await editorText(),diskHasMarker:beforeSwitchDisk.includes(switchMarker)})
- if(!typedSwitch||beforeSwitchDisk.includes(switchMarker)){record('switch-probe-skipped','No demonstrably unsaved marker.');return}
- await cli(['worktree','activate','--worktree','path:'+testRepo,'--json'],testRepo)
- await snapshot('06-switch-to-base')
- await cli(['worktree','activate','--worktree','path:'+child,'--json'],child)
- await chooseFileTab('probe.txt')
- editor=await visibleEditor()
- const afterSwitch=await editorText()
- record('after-switch',{editorVisible:!!editor,buffer:afterSwitch,markerRetained:afterSwitch?.includes(switchMarker)??false,childDisk:readFileSync(join(child,'probe.txt'),'utf8'),baseDisk:readFileSync(join(testRepo,'probe.txt'),'utf8')})
- await snapshot('07-switch-back')
- if(!editor||!afterSwitch?.includes(switchMarker)){record('possible-unsaved-switch-loss','Needs current-main and duplicate checks; not assumed a bug.');return}
- await editor.click({timeout:7000});await page.keyboard.press('Control+s')
- const switchSaved=await waitFor(async()=>readFileSync(join(child,'probe.txt'),'utf8').includes(switchMarker),12000)
- record('switch-save',{saved:!!switchSaved,childDisk:readFileSync(join(child,'probe.txt'),'utf8'),baseDisk:readFileSync(join(testRepo,'probe.txt'),'utf8')})
- if(!switchSaved)return
- // Normal file-explorer rename while the editor contains an unsaved line.
- const renameMarker='unsaved-rename-marker'
- const renameTyped=await typeMarker(renameMarker)
- if(!renameTyped||readFileSync(join(child,'probe.txt'),'utf8').includes(renameMarker)){record('rename-probe-skipped','No demonstrably unsaved rename marker.');return}
- const row=page.locator('[data-file-explorer-row]').filter({has:page.getByText('probe.txt',{exact:true})}).first()
- if(!await row.isVisible().catch(()=>false)){record('rename-probe-skipped','No visible explorer file row.');return}
- await row.click({button:'right',timeout:5000})
- const menu=page.getByRole('menuitem',{name:/^Rename\\b/i}).first()
- await snapshot('08-explorer-rename-menu')
- if(!await menu.isVisible().catch(()=>false)){record('rename-probe-skipped','Rename action not present in actual menu.');await page.keyboard.press('Escape');return}
- await menu.click({timeout:5000})
- const input=page.locator('input:focus').first()
- const inputValue=await input.inputValue({timeout:3000}).catch(()=>null)
- record('rename-input',{value:inputValue})
- if(inputValue!=='probe.txt'&&inputValue!=='probe'){record('rename-probe-skipped','Unexpected rename control, not typing.');return}
- await input.fill('renamed-probe.txt')
- await input.press('Enter')
- await waitFor(async()=>existsSync(join(child,'renamed-probe.txt')),7000)
- const newPath=join(child,'renamed-probe.txt'),oldPath=join(child,'probe.txt')
- await snapshot('09-after-normal-rename')
- const renamed=existsSync(newPath)
- record('rename-before-save',{renamed,oldExists:existsSync(oldPath),newContent:renamed?readFileSync(newPath,'utf8'):null,oldContent:existsSync(oldPath)?readFileSync(oldPath,'utf8'):null,buffer:await editorText()})
- if(!renamed){record('rename-control','Rename was blocked or awaiting decision; no force applied.');return}
- const afterRenameText=await editorText()
- if(afterRenameText?.includes(renameMarker)){
-   editor=await visibleEditor()
-   await editor.click({timeout:5000})
-   await page.keyboard.press('Control+s')
-   await waitFor(async()=>readFileSync(newPath,'utf8').includes(renameMarker)||existsSync(oldPath),12000)
-   record('rename-save',{newContent:readFileSync(newPath,'utf8'),oldExists:existsSync(oldPath),oldContent:existsSync(oldPath)?readFileSync(oldPath,'utf8'):null})
- }else record('possible-rename-draft-loss','Unsaved line not shown after rename; inspect actual state, current main and overlapping fixes before conclusion.')
- await snapshot('10-after-rename-save')
- await cli(['worktree','show','--worktree','path:'+child,'--json'],child)
+ const childSelector='path:'+child, baseSelector='path:'+testRepo
+ const handleOf=v=>findMatching(v,x=>typeof x.handle==='string'&&x.handle.startsWith('term_'))?.handle??null
+ const listHandles=v=>{const out=[];for(const row of v?.result?.terminals??[]){if(typeof row.handle==='string')out.push(row.handle)}return out}
+ const readTail=v=>findMatching(v,x=>Array.isArray(x.tail))?.tail??[]
+ const getTerminal=async(handle,quiet=false)=>cli(['terminal','show','--terminal',handle,'--json'],child,quiet)
+ const getRead=async(handle,quiet=false)=>cli(['terminal','read','--terminal',handle,'--json'],child,quiet)
+ const send=async(handle,cmd,cwd=child)=>cli(['terminal','send','--terminal',handle,'--text',cmd,'--enter','--json'],cwd)
+ const marker=async(handle,where,file,text)=>{const sent=await send(handle,"printf '%s\\n' '"+text+"' > '"+file+"'",where);return !!sent&&!!(await waitFor(async()=>existsSync(join(where,file))&&readFileSync(join(where,file),'utf8')===text+'\n',12000))}
+ const a=handleOf(await cli(['terminal','create','--worktree',childSelector,'--title','Runner A','--focus','--json'],child))
+ if(!a){record('terminal-probe-skipped','No actual handle from terminal create');return}
+ const aReady=await waitFor(async()=>{const p=await getRead(a,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
+ record('first-shell-ready',aReady??false)
+ const first=await marker(a,child,'terminal-a.txt','terminal-a-live')
+ record('first-terminal-command',{first,content:existsSync(join(child,'terminal-a.txt'))?readFileSync(join(child,'terminal-a.txt'),'utf8'):null})
+ if(!first)return
+ const split=await cli(['terminal','split','--terminal',a,'--direction','horizontal','--json'],child)
+ const b=handleOf(split)
+ if(!b||a===b){record('terminal-probe-skipped','No distinct split handle returned');return}
+ await waitFor(async()=>{const p=await getRead(b,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
+ const second=await marker(b,child,'terminal-b.txt','terminal-b-live')
+ const listSplit=await cli(['terminal','list','--worktree',childSelector,'--include-visual-layouts','--json'],child)
+ record('split-shells',{a,b,second,list:listSplit})
+ await snapshot('04-terminal-split')
+ if(!second)return
+ await cli(['terminal','rename','--terminal',a,'--title','Renamed runner','--json'],child)
+ await cli(['terminal','set-pane-title','--terminal',b,'--title','Split shell','--json'],child)
+ await cli(['terminal','switch','--terminal',b,'--json'],child)
+ const renamedA=await getTerminal(a),renamedB=await getTerminal(b)
+ record('rename-pane-and-tab',{renamedA,renamedB})
+ await snapshot('05-terminal-names-and-focus')
+ const c=handleOf(await cli(['terminal','create','--worktree',childSelector,'--title','Separate tab','--focus','--json'],child))
+ if(!c||c===a||c===b){record('terminal-probe-skipped','No distinct third terminal handle');return}
+ await waitFor(async()=>{const p=await getRead(c,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
+ const third=await marker(c,child,'terminal-c.txt','terminal-c-live')
+ if(!third)return
+ const closed=await cli(['terminal','close','--terminal',b,'--json'],child)
+ const afterClose=await cli(['terminal','list','--worktree',childSelector,'--include-visual-layouts','--json'],child)
+ const aAfterClose=await marker(a,child,'a-after-close.txt','a-survived-split-close')
+ const cAfterClose=await marker(c,child,'c-after-close.txt','c-survived-split-close')
+ record('close-one-split',{closed,afterClose,handles:listHandles(afterClose),aAfterClose,cAfterClose})
+ await snapshot('06-one-split-closed')
+ if(!closed||!aAfterClose||!cAfterClose){record('possible-terminal-close-isolation-defect','Inspect native terminal results and current source before concluding.');return}
+ // A separate, normal shell in the base workspace is a control for closing all child terminals.
+ const d=handleOf(await cli(['terminal','create','--worktree',baseSelector,'--title','Base control','--json'],testRepo))
+ if(!d){record('terminal-control-skipped','No base terminal handle');return}
+ await waitFor(async()=>{const p=await getRead(d,true);return p&&readTail(p).some(l=>l.trim().length>0)?p:null},20000)
+ const baseLive=await marker(d,testRepo,'base-before-close.txt','base-control-live')
+ if(!baseLive)return
+ const all=await cli(['terminal','close','--worktree',childSelector,'--all','--json'],child)
+ const childFinal=await cli(['terminal','list','--worktree',childSelector,'--json'],child)
+ const baseFinal=await cli(['terminal','list','--worktree',baseSelector,'--json'],testRepo)
+ const baseAfter=await marker(d,testRepo,'base-after-close.txt','base-survived-other-worktree-close')
+ record('close-child-worktree-only',{all,childFinal,baseFinal,baseAfter})
+ await snapshot('07-child-worktree-closed')
+ if(!baseAfter)record('possible-worktree-close-isolation-defect','Inspect actual native results and current source before concluding.')
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));process.exitCode=1}
 finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}}
