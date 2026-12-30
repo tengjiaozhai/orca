@@ -1,0 +1,104 @@
+name: Verify stale parent address fix against official native release
+on:
+  push:
+    branches: [verify/native-stale-parent-address-r2-20261231]
+permissions:
+  contents: read
+jobs:
+  release-native-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: d402217fce77f07de1e8871f1fa0a38eb6c1bc4e
+      PROD: b491489dcc0ce39cf8b15dda50a1cf7e32ce6318
+      TREE: 42de695fc57ad409c78da7c4a9bbd4f11f1e5e08
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PROBE_VERSION: '1.4.328'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Isolate exact production commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PROD"
+          test "$(git rev-parse "$PROD^")" = "$BASE"
+          test "$(git rev-parse "$PROD^{tree}")" = "$TREE"
+          proof="$RUNNER_TEMP/stale-parent-verification"
+          mkdir -p "$proof"
+          cp .github/verification/native-desktop-release/stale-parent-probe.mjs "$proof/"
+          git checkout --detach "$PROD"
+          git diff --check "$BASE" "$PROD"
+          test -z "$(git status --porcelain)"
+          test "$(git diff --name-only "$BASE" "$PROD" | wc -l)" -eq 2
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - name: Run the official source-only branch preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/stale-parent-verification"
+          pnpm test:targets src/cli/workspaces/workspace-address.ts
+          pnpm test:targets src/cli/workspaces/worktree-ps-format.ts
+          timeout 1200s pnpm check:changed --base="$BASE" 2>&1 | tee "$proof/check-changed.log"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test -z "$(git status --porcelain)"
+      - name: Build the patched real CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 300s pnpm build:cli
+          cli="$(node -p 'require("node:path").resolve(require("./package.json").bin.orca)')"
+          test -f "$cli"
+          node "$cli" --help >/dev/null
+          printf 'PROBE_PATCHED_CLI=%s\n' "$cli" >> "$GITHUB_ENV"
+      - name: Select isolated runner directory
+        shell: bash
+        run: printf 'PROBE_ROOT=%s\n' "$RUNNER_TEMP/orca-stale-parent-proof" >> "$GITHUB_ENV"
+      - name: Download and verify the official x64 Debian package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROBE_ROOT/artifacts" "$PROBE_ROOT/playwright"
+          deb="$PROBE_ROOT/orca-ide_1.4.328_amd64.deb"
+          curl --fail --location --retry 2 --max-time 180 -o "$deb" "https://github.com/stablyai/orca/releases/download/v1.4.328/orca-ide_1.4.328_amd64.deb"
+          echo "b51c933fc5cf390a9c09bf60f6c7333188e9b01584a3dab59ebe940e958beafd  $deb" | sha256sum --check | tee "$PROBE_ROOT/artifacts/release-checksum.txt"
+          dpkg-deb -f "$deb" Package Version Architecture | tee "$PROBE_ROOT/artifacts/package-metadata.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y "$deb" xvfb xauth dbus-x11
+          dpkg-query -W -f='${Package} ${Version}\n' orca-ide | tee "$PROBE_ROOT/artifacts/installed-version.txt"
+          desktop="$(dpkg -L orca-ide | grep '/applications/.*\.desktop$' | head -1)"
+          test -n "$desktop"
+          app="$(python3 -c 'import configparser,shlex,sys;c=configparser.ConfigParser(interpolation=None);c.read(sys.argv[1]);print(shlex.split(c["Desktop Entry"]["Exec"])[0])' "$desktop")"
+          case "$app" in /*) ;; *) app="$(command -v "$app")";; esac
+          test -x "$app"
+          printf 'PROBE_APP=%s\n' "$app" >> "$GITHUB_ENV"
+          npm install --prefix "$PROBE_ROOT/playwright" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+      - name: Launch installed desktop with hidden renderers on a disposable Xvfb display
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 420s xvfb-run -a --server-args="-screen 0 1280x900x24" dbus-run-session -- node "$RUNNER_TEMP/stale-parent-verification/stale-parent-probe.mjs"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-stale-parent-proof
+          path: |
+            ${{ runner.temp }}/orca-stale-parent-proof/artifacts/
+            ${{ runner.temp }}/stale-parent-verification/check-changed.log
+          retention-days: 7
+          if-no-files-found: error
