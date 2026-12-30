@@ -1,0 +1,79 @@
+name: GitLab omission notice localization validation (temporary)
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/verify-gitlab-omitted-log-localization']
+permissions:
+  contents: read
+env:
+  ORCA_BACKGROUND_LAUNCH: '1'
+  BASE: 'a38ca570069becd1534f0d64f5747bba567656e9'
+  PROD: '8cbefc5d58bd280531f3ca666d06e879b15d1cb6'
+jobs:
+  gate-and-renderer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Isolate exact production commit and validation scripts
+        run: |
+          set -euo pipefail
+          cp .orca-validation/gitlab-omitted-trace/host-capture.cjs "$RUNNER_TEMP/host-capture.cjs"
+          cp .orca-validation/gitlab-omitted-trace/trace-head.fixture.tsx "$RUNNER_TEMP/trace-head.fixture.tsx"
+          git checkout --detach "$PROD"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          printf '%s\n' 'src/main/gitlab/pipelines/pipeline-job-mutations.ts' 'src/renderer/src/components/gitlab-item-dialog/gitlab-item-dialog-parts.tsx' 'src/renderer/src/components/gitlab-item-dialog/use-gitlab-pipeline-actions.ts' 'src/renderer/src/i18n/en-runtime-required.json' 'src/renderer/src/i18n/locales/en.json' 'src/renderer/src/i18n/locales/zh-Hant.json' 'src/renderer/src/lib/host-copy/host-copy-text.ts' 'src/shared/gitlab/gitlab-types.ts' 'src/shared/host-copy/host-copy.ts' > "$RUNNER_TEMP/expected-files"
+          git diff --name-only "$BASE" "$PROD" | sort > "$RUNNER_TEMP/actual-files"
+          diff -u "$RUNNER_TEMP/expected-files" "$RUNNER_TEMP/actual-files"
+          git diff --check "$BASE" "$PROD"
+          git diff "$BASE" "$PROD"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          cache-pnpm-store: false
+          persist-native-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+      - name: Actual source-only upstream changed gate
+        run: pnpm check:changed --base="$BASE" --force --maxWorkers=2
+      - name: Install real headless Chromium
+        run: pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Capture actual host subprocess results for before and after
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASE"
+          NODE_PATH="$PWD/node_modules" EXPECTED_FIXED=false timeout 45s node "$RUNNER_TEMP/host-capture.cjs" "$RUNNER_TEMP/before.json"
+          git checkout --detach "$PROD"
+          NODE_PATH="$PWD/node_modules" EXPECTED_FIXED=true timeout 45s node "$RUNNER_TEMP/host-capture.cjs" "$RUNNER_TEMP/after.json"
+          node -e 'const fs=require("fs"),a=require("assert/strict");const [before,after]=process.argv.slice(1).map(p=>JSON.parse(fs.readFileSync(p,"utf8")));a.equal(before.big.trace,after.big.trace);a.deepEqual(before.small,after.small);console.log("Identical host trace bytes, with optional new code only.")' "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
+      - name: Actual GitLab MR pipeline tab before and after in both locales
+        run: |
+          set -euo pipefail
+          fixture=src/renderer/src/components/gitlab-item-dialog/trace-head.fixture.tsx
+          fixtureData=src/renderer/src/components/gitlab-item-dialog/trace-head-fixture-data.json
+          trap 'rm -f "$fixture" "$fixtureData"' EXIT
+          git checkout --detach "$BASE"
+          cp "$RUNNER_TEMP/before.json" "$fixtureData"
+          sed 's/EXPECTED_FIXED_PLACEHOLDER/false/' "$RUNNER_TEMP/trace-head.fixture.tsx" > "$fixture"
+          pnpm fixtures:shot --once gitlab-item-dialog/trace-head --out "$RUNNER_TEMP/evidence/before"
+          rm -f "$fixture" "$fixtureData"
+          git checkout --detach "$PROD"
+          cp "$RUNNER_TEMP/after.json" "$fixtureData"
+          sed 's/EXPECTED_FIXED_PLACEHOLDER/true/' "$RUNNER_TEMP/trace-head.fixture.tsx" > "$fixture"
+          pnpm fixtures:shot --once gitlab-item-dialog/trace-head --out "$RUNNER_TEMP/evidence/after"
+          for stage in before after; do
+            test "$(find "$RUNNER_TEMP/evidence/$stage" -name '*.png' -size +0c | wc -l)" -eq 6
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gitlab-omission-localization-before-after
+          path: ${{ runner.temp }}/evidence/**/*.png
+          if-no-files-found: warn
+          retention-days: 7
