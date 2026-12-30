@@ -88,6 +88,15 @@ async function main(){
  const timeoutState=await show(id);record('after-precheck-timeout-only',timeoutState)
  await cmd(['edit',id,'--trigger','weekdays','--time','10:15','--timezone','America/Los_Angeles','--disabled'])
  const timeState=await show(id);record('after-timezone-schedule-edit',timeState)
+ // User changes a paused project's automation from per-run worktrees to a specific existing workspace, and then back.
+ const existingMove=await cmd(['edit',id,'--workspace','path:'+child,'--reuse-session','--disabled'],child)
+ const afterExisting=await show(id);record('edit-target-existing',{result:findAutomation(existingMove),state:afterExisting})
+ const backToRepo=await cmd(['edit',id,'--repo','id:'+entry.id,'--fresh-session','--disabled'],child)
+ const afterRepo=await show(id);record('edit-target-back-to-repo',{result:findAutomation(backToRepo),state:afterRepo})
+ // Explicit workspace-mode control if defaults are intentionally not inferred on edit.
+ const explicitNew=await cmd(['edit',id,'--repo','id:'+entry.id,'--workspace-mode','new-per-run','--setup','skip','--fresh-session','--disabled'],child)
+ const afterExplicit=await show(id);record('edit-target-explicit-mode',{result:findAutomation(explicitNew),state:afterExplicit})
+
  // Separate normal existing-workspace paused automation and explicit reuse/fresh toggle.
  const existing=await cmd(['create','--name','Disposable workspace digest','--trigger','daily','--time','08:50','--timezone','Asia/Shanghai','--prompt','Summarize seeded workspace','--provider','codex','--workspace','path:'+child,'--reuse-session','--disabled'],child)
  const ex=findAutomation(existing);if(!ex){record('existing-automation-incomplete',existing);return}
