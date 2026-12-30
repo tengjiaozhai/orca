@@ -16,6 +16,10 @@ import type { WorktreeMeta } from '../../../shared/worktree/meta-types'
 import { resolveTerminalStartupCwd } from '#shared/shell/launch/terminal-startup-cwd'
 import { resolveStartupCwdWithFallback } from '../../pty/host-env/spawn-startup-target'
 import { RuntimeAgentLaunchPreparation } from '../../runtime/terminal/launch/runtime-agent-launch-preparation'
+import { TerminalResumeScopes } from '../../runtime/terminal/input/terminal-resume-scopes'
+import { createPtyRecord } from '../../runtime/agent-senders/agent-sender-associations-test-fixture'
+import { assertTerminalStartAllowed } from '../../runtime/terminal/launch/terminal-start-ownership'
+import { AgentTeamsPrepareLaunch } from '#shared/rpc-contract/terminal/terminal-unary-params'
 
 // The host is process-wide: a shared test runner must not hand this partial one to the next file.
 afterEach(() => setStructuredAgentSessionHost(null))
@@ -563,6 +567,51 @@ it.skipIf(process.platform === 'win32')(
       await expect(
         launch.checkFreshStart(workspace, root, undefined, command, command)
       ).rejects.toThrow('agent_session_conflict')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+)
+
+it.skipIf(process.platform === 'win32')(
+  'allows an unrelated literal directory through the Agent Teams launch scope',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'orca-teams-cwd-'))
+    try {
+      const plain = join(root, 'docs')
+      const literal = join(root, 'docs ')
+      mkdirSync(plain)
+      mkdirSync(literal)
+      installOwnership({ provider: 'claude', launchDirectory: plain })
+      const pty = createPtyRecord('pty-fixture', 'workspace-fixture', null)
+      const ensure = async () => undefined
+      const scopes = new TerminalResumeScopes({
+        getPty: (id) => (id === pty.ptyId ? pty : undefined),
+        getPtyId: () => pty.ptyId,
+        getWslDistro: () => undefined,
+        ensureStructuredSessionHost: ensure
+      })
+      const launch = (cwd?: string) => {
+        const params = AgentTeamsPrepareLaunch.parse({
+          paneKey: 'pane-fixture',
+          argv: ['--continue'],
+          cwd
+        })
+        return assertTerminalStartAllowed(
+          { ensureStructuredAgentSessionHost: ensure },
+          ['claude', ...params.argv!],
+          undefined,
+          () => scopes.byPtyId(pty.ptyId, params.cwd)
+        )
+      }
+
+      await expect(launch(literal)).resolves.toBeUndefined()
+      await expect(launch(plain)).rejects.toThrow('agent_session_conflict')
+      await expect(launch()).rejects.toThrow('agent_session_conflict')
+      await expect(launch('   ')).rejects.toThrow('agent_session_conflict')
+      // The exact literal directory still retains its own ownership protection.
+      installOwnership({ provider: 'claude', launchDirectory: literal })
+      await expect(launch(literal)).rejects.toThrow('agent_session_conflict')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
