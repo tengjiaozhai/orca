@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import { spawn, execFileSync, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { openSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { openSync, mkdirSync, writeFileSync, readFileSync, existsSync, renameSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
 const run = promisify(execFile)
@@ -22,6 +22,7 @@ git('init','-qb','main');git('config','user.name','Desktop Test');git('config','
 writeFileSync(join(testRepo,'README.md'),'# Disposable Orca project\n\nA native desktop verification fixture.\n')
 writeFileSync(join(testRepo,'probe.txt'),'first line\nsecond line\nthird line\n')
 mkdirSync(join(testRepo,'src'),{recursive:true});writeFileSync(join(testRepo,'src','index.js'),'export const answer = 42\n')
+writeFileSync(join(testRepo,'brief-old-unique.txt'),'quick open unique file\n')
 git('add','-A');git('commit','-qm','seed test repository')
 let app,browser,page
 async function snapshot(name){
@@ -71,91 +72,55 @@ async function main(){
  const child=paths.find(p=>resolve(p)!==testRepo)
  if(!created||!child||!existsSync(join(child,'probe.txt'))){record('workspace-not-created','Expected real second Git worktree missing.');return}
  await cli(['worktree','list','--repo','id:'+entry.id,'--json'])
- // Genuine same-window file drag between two ordinary workspaces, with same relative filename but different contents.
- const childFile=join(child,'probe.txt'),baseFile=join(testRepo,'probe.txt')
- const childBefore=readFileSync(childFile,'utf8');writeFileSync(baseFile,'base project line\nbase second line\nbase third line\n')
- const baseBefore=readFileSync(baseFile,'utf8')
- const show=async path=>findMatching(await cli(['worktree','show','--worktree','path:'+path,'--json'],path),x=>typeof x.id==='string'&&x.path===path)
- const baseInfo=await show(testRepo),childInfo=await show(child)
- if(!baseInfo?.id||!childInfo?.id){record('move-not-ready','No IDs of actual worktrees');return}
- const rows=()=>page.locator('[data-worktree-row-key]:visible')
- const targetRow=page.locator('[data-worktree-row-key][data-worktree-id='+JSON.stringify(baseInfo.id)+']:visible').first()
- if(!await targetRow.isVisible().catch(()=>false)){
-  const threadOptions=page.getByRole('button',{name:/^Thread options/}).first()
-  if(!await threadOptions.isVisible().catch(()=>false)){
-    const toggle=page.getByRole('button',{name:'Toggle sidebar',exact:true})
-    if(await toggle.isVisible().catch(()=>false))await toggle.click()
-  }
-  if(await threadOptions.isVisible().catch(()=>false)){
-    await threadOptions.click()
-    const submenu=page.getByRole('menuitem',{name:/^Show\b/}).first()
-    if(await submenu.isVisible().catch(()=>false)){
-      await submenu.hover()
-      const workspaceChoice=page.getByRole('menuitemradio',{name:'Workspaces',exact:true})
-      if(await waitFor(async()=>workspaceChoice.isVisible(),5000)){await workspaceChoice.click();await page.keyboard.press('Escape');await page.keyboard.press('Escape')}
-      else record('move-workspace-choice-not-ready',(await page.locator('body').innerText()).slice(-1500))
-    }else record('move-show-menu-not-ready',(await page.locator('body').innerText()).slice(-1500))
-  }
- }
- if(!await waitFor(async()=>targetRow.isVisible(),15000)){record('move-sidebar-not-ready',{visibleRows:await rows().allTextContents()});await snapshot('04-move-sidebar-missing');return}
- const lines=()=>page.locator('.monaco-editor:visible .view-lines .view-line')
- const normal=async()=>((await lines().allTextContents()).join('\n')).replace(/\u00a0/g,' ')
- const strip=id=>page.locator('[data-tab-group-strip-id][data-worktree-id='+JSON.stringify(id)+']:visible').first()
- await cli(['worktree','activate','--worktree','path:'+testRepo,'--json'])
- await cli(['file','open','probe.txt','--worktree','path:'+testRepo,'--line','1','--column','1','--focus','--json'],testRepo)
- if(!await waitFor(async()=>((await normal()).includes('base second line')),15000)){record('move-base-file-not-ready',await normal());return}
- const baseTab=strip(baseInfo.id).locator('[data-tab-id]').filter({hasText:'probe.txt'}).first()
- const baseTabId=await baseTab.getAttribute('data-tab-id').catch(()=>null)
- if(!baseTabId){record('move-base-tab-not-ready','No actual same-name target tab');return}
  await cli(['worktree','activate','--worktree','path:'+child,'--json'])
- await cli(['file','open','probe.txt','--worktree','path:'+child,'--line','2','--column','1','--focus','--json'],child)
- const line=await waitFor(async()=>{const l=lines().filter({hasText:'second line'}).first();return await l.isVisible()?l:null},15000)
- if(!line){record('move-child-file-not-ready',await normal());return}
- await line.click()
- if(!await page.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))){record('move-focus-not-ready','Visible Monaco input not confirmed');return}
- await page.keyboard.press('End');const marker=' MOVEDRAFTMARKER';await page.keyboard.type(marker,{delay:90})
- const draft=await waitFor(async()=>((await normal()).includes('second line'+marker)),12000)
- record('move-before',{visible:!!draft,buffer:await normal(),childDisk:readFileSync(childFile,'utf8'),baseDisk:readFileSync(baseFile,'utf8'),baseTabId})
- if(!draft||readFileSync(childFile,'utf8')!==childBefore)return
- const sourceTab=strip(childInfo.id).locator('[data-tab-id]').filter({hasText:'probe.txt'}).first()
- const sourceId=await sourceTab.getAttribute('data-tab-id').catch(()=>null)
- const tabBox=await sourceTab.boundingBox().catch(()=>null),rowBox=await targetRow.boundingBox().catch(()=>null)
- record('move-geometry',{sourceId,baseTabId,tabBox,rowBox,sourceTitle:await sourceTab.getAttribute('title').catch(()=>null)})
- if(!sourceId||sourceId===baseTabId||!tabBox||!rowBox){record('move-geometry-incomplete','No two distinct actual visible file tabs/row');return}
- await snapshot('05-before-actual-drag')
- let pressed=false
- try{
-  const sx=tabBox.x+tabBox.width/2,sy=tabBox.y+tabBox.height/2
-  await page.mouse.move(sx,sy);await page.mouse.down();pressed=true
-  await page.mouse.move(sx+Math.min(20,tabBox.width/4),sy,{steps:5})
-  await page.mouse.move(rowBox.x+rowBox.width/2,rowBox.y+rowBox.height/2,{steps:20})
-  const targetStrip=await waitFor(async()=>await strip(baseInfo.id).isVisible()?strip(baseInfo.id):null,8000)
-  if(!targetStrip){record('move-hold-preview-not-ready','Target stripe never became visible');await page.keyboard.press('Escape');return}
-  const targetBox=await targetStrip.boundingBox()
-  const visibleBase=targetStrip.locator('[data-tab-id]').filter({hasText:'probe.txt'}).first()
-  const baseBox=await visibleBase.boundingBox().catch(()=>null)
-  record('move-target-preview',{targetBox,baseBox,body:(await page.locator('body').innerText()).slice(0,1000)})
-  if(!targetBox||!baseBox){record('move-drop-not-ready','No actual tab strip/target existing tab');await page.keyboard.press('Escape');return}
-  const x=Math.min(targetBox.x+targetBox.width-20,baseBox.x+baseBox.width+12),y=baseBox.y+baseBox.height/2
-  await page.mouse.move(x,y,{steps:15});await page.mouse.up();pressed=false
- }finally{if(pressed)await page.mouse.up()}
- const dest=strip(baseInfo.id)
- const moved=await waitFor(async()=>{const e=dest.locator('[data-tab-id='+JSON.stringify(sourceId)+']:visible');return await e.count()===1?e:null},15000)
- await snapshot('06-after-actual-drop')
- const tabDetails=await dest.locator('[data-tab-id]').evaluateAll(es=>es.map(e=>({id:e.getAttribute('data-tab-id'),title:e.getAttribute('title'),text:(e.innerText??'').trim()}))).catch(()=>[])
- record('move-postdrop-tabs',{movedSourceIdPresent:!!moved,tabDetails,sourceId,baseTabId})
- if(!moved){record('move-not-established','No observed transferred tab ID; no defect claim');return}
- await moved.click()
- const returned=await waitFor(async()=>((await normal()).includes('second line'+marker)),15000)
- const observed=await normal();record('move-draft-after-drop',{retained:!!returned,buffer:observed,childDisk:readFileSync(childFile,'utf8'),baseDisk:readFileSync(baseFile,'utf8')})
- if(!returned){record('candidate-move-draft-loss',{observed,tabDetails,sourceId});return}
- const retainedLine=lines().filter({hasText:'second line'+marker}).first()
- await retainedLine.click()
- if(!await page.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))){record('move-save-not-ready','Input focus not observed');return}
- await page.keyboard.press('Control+s')
- await waitFor(async()=>readFileSync(childFile,'utf8').includes(marker)||readFileSync(baseFile,'utf8').includes(marker),15000)
- record('move-draft-save',{child:readFileSync(childFile,'utf8'),base:readFileSync(baseFile,'utf8'),sourceFileSaved:readFileSync(childFile,'utf8')===childBefore.replace('second line','second line'+marker),baseUnchanged:readFileSync(baseFile,'utf8')===baseBefore})
- await snapshot('07-after-moved-file-save')
+ const fileMarker='quick open unique file',oldName='brief-old-unique.txt',newName='brief-renamed-unique.txt'
+ const dialog=page.getByRole('dialog',{name:'Go to file'})
+ const field=page.getByRole('combobox',{name:'Go to file'})
+ const old=dialog.getByRole('option').filter({hasText:oldName}),fresh=dialog.getByRole('option').filter({hasText:newName})
+ const openSearch=async q=>{
+   await page.keyboard.press('Control+p')
+   if(!await waitFor(async()=>dialog.isVisible(),6000))return false
+   const f=await field.isVisible().catch(()=>false)?field:page.getByLabel('Go to file',{exact:true}).first()
+   if(!await f.isVisible().catch(()=>false))return false
+   await f.fill(q);return true
+ }
+ const close=async()=>{await page.keyboard.press('Escape');await waitFor(async()=>!await dialog.isVisible(),5000)}
+ const editorText=async()=>((await page.locator('.monaco-editor:visible .view-lines .view-line').allTextContents()).join('\n')).replace(/\u00a0/g,' ')
+ if(!await openSearch(oldName)){record('quick-open-unsupported','Did not observe actual Go to file dialog');await snapshot('04-quick-open-missing');return}
+ if(!await waitFor(async()=>old.isVisible(),18000)){record('quick-open-initial-not-ready',{text:await dialog.innerText()});await close();return}
+ record('quick-open-initial',{oldResult:true,text:await dialog.innerText()})
+ await old.click()
+ if(!await waitFor(async()=>((await editorText()).includes(fileMarker)),15000)){record('quick-open-initial-file-failed',await editorText());return}
+ const tab=page.locator('[data-tab-id]:visible').filter({hasText:oldName}).first()
+ if(!await tab.isVisible()){record('quick-open-close-not-ready','Actual file tab not visible');return}
+ await tab.hover()
+ const closeButton=tab.getByRole('button',{name:'Close tab',exact:true})
+ if(!await closeButton.isVisible().catch(()=>false)){record('quick-open-close-not-ready','Actual Close tab unavailable');return}
+ await closeButton.click()
+ if(!await waitFor(async()=>!await tab.isVisible(),10000)){record('quick-open-close-not-ready','File tab not closed');return}
+ // Ordinary external rename after normal file opened and closed, no forced timing and no process race.
+ renameSync(join(child,oldName),join(child,newName))
+ const newRow=page.locator('[data-file-explorer-row]:visible').filter({hasText:newName}).first()
+ if(!await waitFor(async()=>newRow.isVisible(),15000)){record('quick-open-explorer-watcher-not-ready','Explorer did not establish the new filename; cannot infer search cache defect');await snapshot('05-explorer-rename-not-ready');return}
+ record('quick-open-real-rename',{oldExists:existsSync(join(child,oldName)),newText:readFileSync(join(child,newName),'utf8'),baseOldExists:existsSync(join(testRepo,oldName))})
+ if(!await openSearch(newName)){record('quick-open-reopen-not-ready','Cannot reopen after real rename');return}
+ const newFound=await waitFor(async()=>fresh.isVisible(),18000)
+ record('quick-open-new-name',{found:!!newFound,text:await dialog.innerText()});await snapshot('06-new-search')
+ if(!newFound){await close();return}
+ await fresh.click();const newOpened=await waitFor(async()=>((await editorText()).includes(fileMarker)),12000)
+ record('quick-open-new-opened',{opened:!!newOpened,buffer:await editorText()})
+ if(!newOpened)return
+ if(!await openSearch(oldName)){record('quick-open-old-query-not-ready','Cannot read old history query');return}
+ const result=await waitFor(async()=>{const d=await dialog.innerText();if(await old.isVisible().catch(()=>false))return 'old-present';if(d.includes('No matching files.'))return 'no-match';return null},15000)
+ record('quick-open-removed-name',{result,text:await dialog.innerText()});await snapshot('07-old-search')
+ if(result==='old-present'){await old.click();record('quick-open-old-select-result',{dialogVisible:await dialog.isVisible().catch(()=>false),text:await dialog.innerText().catch(()=>null),oldExists:existsSync(join(child,oldName)),newExists:existsSync(join(child,newName))})}
+ if(await dialog.isVisible().catch(()=>false))await close()
+ await cli(['worktree','activate','--worktree','path:'+testRepo,'--json'])
+ if(!await openSearch(oldName)){record('quick-open-base-query-not-ready','No base search dialog');return}
+ const baseFound=await waitFor(async()=>old.isVisible(),15000)
+ record('quick-open-base-scope-control',{oldFound:!!baseFound,baseOldExists:existsSync(join(testRepo,oldName)),text:await dialog.innerText()})
+ await close()
+ await snapshot('08-base-scope')
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));process.exitCode=1}
 finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}}
