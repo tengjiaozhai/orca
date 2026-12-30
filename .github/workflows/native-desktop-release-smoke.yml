@@ -1,7 +1,7 @@
-name: Verify native Orca terminal shell lifecycle on isolated Linux CI
+name: Verify native Orca terminal file links on isolated Linux CI
 on:
   push:
-    branches: [verify/native-terminal-lifecycle-20261231]
+    branches: [verify/native-terminal-file-links-20261231]
 permissions:
   contents: read
 jobs:
@@ -50,7 +50,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: native-terminal-lifecycle
+          name: native-terminal-file-links
           path: ${{ runner.temp }}/orca-desktop-release-proof/artifacts/
           retention-days: 7
           if-no-files-found: error
