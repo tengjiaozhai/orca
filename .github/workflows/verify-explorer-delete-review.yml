@@ -1,0 +1,101 @@
+name: Verify Explorer deletion identity follow-up (isolated)
+on:
+  push:
+    branches: [verify/explorer-delete-review]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      CI: 'true'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      BASE: '746e4b5b635992faa487b0ca4ed8ad0b77e59114'
+      PREVIOUS: '775de0e793698edbe949fbad8f1baf1d2b726d15'
+      DIR: 'src/renderer/src/components/right-sidebar/file-explorer/mutations'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Isolate exact source-only follow-up
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/explorer-delete-review-evidence"
+          mkdir -p "$evidence"
+          candidate="$(git rev-parse HEAD^)"
+          test "$(git rev-parse HEAD^^)" = "$PREVIOUS"
+          test "$(git rev-parse HEAD^^^)" = "$BASE"
+          test "$(git diff --name-only "$PREVIOUS" "$candidate" | sort)" = "$(printf '%s\n' "$DIR/file-explorer-batch-deletion.ts" "$DIR/file-explorer-deletion-editors.ts" "$DIR/useFileDeletion.ts" "$DIR/useFileDeletion.test.ts" | sort)"
+          test "$(git rev-parse "$candidate:$DIR/file-explorer-batch-deletion.ts")" = a8268cbf3c19d6bc879d02304a720ac77dfb1597
+          test "$(git rev-parse "$candidate:$DIR/file-explorer-deletion-editors.ts")" = 4b705675e64dd5d27e066578bf8175a50da692cf
+          test "$(git rev-parse "$candidate:$DIR/useFileDeletion.ts")" = 29922cf6fc7ccc5731dc3d2c87dab9920d361aff
+          test "$(git rev-parse "$candidate:$DIR/useFileDeletion.test.ts")" = bd38107ea5a31a2419bf8ab91726d27f4415d7e2
+          git diff --check "$BASE" "$candidate"
+          printf 'CANDIDATE=%s\nEVIDENCE=%s\n' "$candidate" "$evidence" >> "$GITHUB_ENV"
+          printf 'original_base=%s\nprevious=%s\ncandidate=%s\nverification=%s\n' "$BASE" "$PREVIOUS" "$candidate" "$(git rev-parse HEAD)" | tee "$evidence/commits.txt"
+          git diff "$PREVIOUS" "$candidate" > "$evidence/followup.patch"
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+      - name: Install mobile workspace dependencies for full changed gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 6m pnpm -C mobile install --frozen-lockfile --ignore-scripts
+          test -z "$(git status --porcelain)"
+      - name: Reproduce real temporary-filesystem behavioral regression on original PR
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$PREVIOUS"
+          test -z "$(git status --porcelain)"
+          testfile="$DIR/useFileDeletion.test.ts"
+          git show "$CANDIDATE:$testfile" > "$testfile"
+          set +e
+          timeout 2m node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$testfile" -t 'failed distinct Unicode sibling' --maxWorkers=2 2>&1 | tee "$EVIDENCE/baseline-test.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -E 'Tests.*1 failed.*7 skipped.*\(8\)' "$EVIDENCE/baseline-test.log"
+          grep -F 'keeps a failed distinct Unicode sibling selected and leaves another open editor alone' "$EVIDENCE/baseline-test.log"
+          grep -F '"thirdBytes": "dirty draft' "$EVIDENCE/baseline-test.log"
+          grep -F '"retained": []' "$EVIDENCE/baseline-test.log"
+          git restore "$testfile"
+          test -z "$(git status --porcelain)"
+          git checkout --detach "$CANDIDATE"
+      - name: Verify exact fixed behavior and related controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          timeout 2m node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$DIR/useFileDeletion.test.ts" "$DIR/file-explorer-batch-deletion.test.ts" --maxWorkers=2 2>&1 | tee "$EVIDENCE/fixed-test.log"
+          grep -F '9 passed' "$EVIDENCE/fixed-test.log"
+      - name: Official complete PR changed-code gate, including localization and lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -z "$(git status --porcelain)"
+          timeout 32m pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$EVIDENCE/check-changed.log"
+          test -z "$(git status --porcelain)"
+      - name: Upload synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: explorer-delete-review-evidence
+          path: ${{ runner.temp }}/explorer-delete-review-evidence
+          retention-days: 3
