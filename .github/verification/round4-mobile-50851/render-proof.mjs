@@ -1,0 +1,157 @@
+import { createRequire } from 'node:module'
+import { readFile, mkdir, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { join, dirname, basename } from 'node:path'
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const proof=process.cwd()
+const repo=process.env.ORCA_REPO || join(dirname(proof),'orca-round4-i18n')
+const old=process.env.ORCA_MOBILE_DEPS || join(dirname(proof),'orca-full-check','mobile')
+const deps=createRequire(join(old,'package.json'))
+const rootDeps=createRequire(join(repo,'package.json'))
+const { chromium }=rootDeps('playwright-core')
+const esbuild=deps('esbuild')
+const { transform }=rootDeps('oxc-transform-react')
+const {mobileWebAppBuildOptions}=await import(pathToFileURL(join(repo,'config/scripts/build/mobile-web-app/build-mobile-web-app-bundle.mjs')).href)
+const packageSource=join(repo,'config/scripts/build/mobile-web-app/one-package-build-plugin.mjs')
+const packageCopy=join(proof,'package-build-proof.mjs')
+const depsPath=join(old,'node_modules')
+const packageCode=(await readFile(packageSource,'utf8'))
+ .replaceAll('import.meta.url',JSON.stringify(pathToFileURL(packageSource).href))
+ .replace(/const mobileDir = [^\n]+/, 'const mobileDir = '+JSON.stringify(old))
+ .replace("'@noble/hashes/esm/sha256.js'",JSON.stringify(join(depsPath,'@noble/hashes/esm/sha256.js')))
+ .replace("'@noble/hashes/esm/utils.js'",JSON.stringify(join(depsPath,'@noble/hashes/esm/utils.js')))
+await writeFile(packageCopy,packageCode)
+const {packageBuildPlugin}=await import(pathToFileURL(packageCopy).href)
+const phase=process.argv[2]||'before'
+const after=phase==='after'
+const fixture=`
+import React,{useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import {View} from 'react-native';
+import {MobileHomeAgentsTab} from './mobile/src/home/tabs/MobileHomeAgentsTab';
+import {homeAgentEntries} from './mobile/src/worktree/catalog/home-worktree-info';
+import {publishPageStorage} from './mobile/src/mobile-web-shell/bridge/page-storage/page-async-storage';
+const now=Date.now();
+const workspace=(repo,name,title,id)=>({
+  worktreeId:id,repo,displayName:name,branch:'main',agents:[{
+    paneKey:'pane-'+id,parentPaneKey:null,state:'working',agentType:'claude',prompt:title,
+    taskTitle:null,displayName:null,lastAssistantMessage:null,toolName:null,toolInput:null,
+    interrupted:false,stateStartedAt:now-60000,updatedAt:now-60000,
+    activity:{listed:true,status:'working',unread:false,clearable:false,sortAt:now-60000,title}
+  }]
+});
+const ws=[
+  workspace('billing-api','main','Fix checkout retry','billing::/repos/billing'),
+  workspace('shipping-api','main','Fix checkout retry','shipping::/repos/shipping'),
+  workspace('notes','notes','Read project notes','notes::/repos/notes')
+];
+const entries=homeAgentEntries(ws);
+const host={id:'example',name:'Example computer',personalName:'Example computer',endpoint:'ws://127.0.0.1:6001',lastConnected:now};
+const worktreeInfo={example:{hostId:'example',totalWorktrees:3,activeCount:3,agents:entries}};
+const hostStates={example:'connected'};
+const data={sortedHosts:[host],hostStates,worktreeInfo,unreachableHosts:new Set(),hostCatalogLoaded:true,allClients:[],agentList:{hosts:[host],hostStates,worktreeInfo,now},refreshAgents:async()=>{},homeFocused:true};
+const handlers={onOpen:(row)=>{window.opened.push(row.entry.repo)},onLongPress:()=>{},onSetRead:()=>{},onClear:()=>{}};
+window.opened=[];
+publishPageStorage({'orca:agentListView':JSON.stringify({groupBy:new URLSearchParams(location.search).get('group')||'status',showWorkers:true,unreadOnly:false})},()=>true,'','/');
+function Fixture(){
+ const [segment,setSegment]=useState('sessions');
+ return <View style={{flex:1,backgroundColor:'#f2f2f7',width:'100%',height:'100%'}}><MobileHomeAgentsTab data={data} handlers={handlers} active segment={segment} onSegmentChange={setSegment} onBarHeightChange={()=>{}}/></View>;
+}
+createRoot(document.getElementById('root')).render(<Fixture/>);
+`
+const base=mobileWebAppBuildOptions([])
+const mobileNode=join(old,'node_modules')
+const patched=new Set(['MobileAgentSectionList.tsx','MobileAgentListRows.tsx','MobileAgentSimpleRowContent.tsx','agent-list-model.ts'])
+const overlay={
+ name:'isolated-source-overlay',
+ setup(b){
+  b.onLoad({filter:/(?:MobileAgent(?:SectionList|ListRows|SimpleRowContent)\.tsx|agent-list-model\.ts)$/},async args=>{
+   if(!after||!patched.has(basename(args.path)))return
+   const src=await readFile(join(proof,basename(args.path)),'utf8')
+   if(process.env.ORCA_REACT_COMPILER==='0')return{contents:src,loader:args.path.endsWith('.tsx')?'tsx':'ts',resolveDir:dirname(args.path)}
+   const result=await transform(args.path,src,{lang:args.path.endsWith('.tsx')?'tsx':'ts',sourceType:'module',jsx:'preserve',reactCompiler:{target:'19'}})
+   if(result.fatal||result.errors.some(e=>e.severity==='Error'))return{errors:result.errors.map(e=>({text:e.message}))}
+   return {contents:result.code,loader:args.path.endsWith('.tsx')?'jsx':'js',resolveDir:dirname(args.path)}
+  })
+ }
+}
+const outDir=join(proof,phase+'-render')
+await mkdir(outDir,{recursive:true})
+if (!process.env.ORCA_RENDER_ONLY) await esbuild.build({
+ ...base,
+ entryPoints:[],
+ stdin:{contents:fixture,resolveDir:repo,loader:'tsx',sourcefile:'sessions-proof-entry.tsx'},
+ outdir:outDir,format:'iife',splitting:false,write:true,metafile:false,minify:false,
+ logLevel:'warning',publicPath:'/',
+ entryNames:'entry',
+ nodePaths:[mobileNode,join(repo,'node_modules')],
+ alias:{
+  ...base.alias,
+  'react-native':join(mobileNode,'react-native-web'),
+  'react':join(mobileNode,'react'),
+  'react-dom':join(mobileNode,'react-dom'),
+  zod:join(mobileNode,'zod'),
+  '@tiptap/core':join(mobileNode,'@tiptap/core'),
+  '@tiptap/pm':join(mobileNode,'@tiptap/pm')
+ },
+ plugins:[overlay,...base.plugins.map(p=>p.name==='orca-one-package-build'?packageBuildPlugin:p).filter(p=>p.name!=='orca-route-manifest')]
+})
+if(process.env.ORCA_BUILD_ONLY){console.log('BUNDLE BUILT',phase,outDir);process.exit(0)}
+const html='<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,#root{margin:0;height:100%;min-height:0;display:flex;flex-direction:column}</style><div id="root"></div><script src="/entry.js"></script>'
+const server=createServer(async(req,res)=>{
+ const path=new URL(req.url,'http://local').pathname
+ if(path==='/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(html);return}
+ try{const body=await readFile(join(outDir,path));res.writeHead(200,{'Content-Type':path.endsWith('.js')?'application/javascript; charset=utf-8':'application/octet-stream'}).end(body)}catch{res.writeHead(404).end()}
+})
+await once(server.listen(Number(process.env.PORT)||0,'0.0.0.0'),'listening')
+if(process.env.ORCA_SERVE_ONLY){console.log('PROOF SERVER',phase,server.address());await new Promise(()=>{})}
+const browser=await chromium.launch({...(process.env.ORCA_BROWSER_EXECUTABLE?{executablePath:process.env.ORCA_BROWSER_EXECUTABLE}:{}),args:['--no-sandbox','--disable-dev-shm-usage']})
+try{
+ for(const group of ['status','workspace','project','agent']){
+  const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1})
+  const errors=[]; page.on('requestfailed', request=>console.error('REQUEST_FAILED',request.url(),request.failure()?.errorText));
+  page.on('pageerror',e=>{errors.push(String(e));console.error('PAGEERROR',e)})
+  try{
+   await page.goto('http://127.0.0.1:'+server.address().port+'/?group='+group)
+   const heading=page.getByText('Sessions',{exact:true}).first()
+   await heading.waitFor({timeout:25000})
+   // The seeded list's first row becoming visible is the witness that the actual tab rendered.
+   await page.getByText('Read project notes',{exact:true}).first().waitFor({timeout:25000})
+   const body=await page.locator('body').innerText()
+   console.log('ROW TEXT',group,body)
+   await page.screenshot({path:join(proof,phase+'-'+group+'.png')})
+   if(group==='status'||group==='agent'){
+    const details=await page.getByText(/Fix checkout retry/).allTextContents()
+    if(after){
+     assert(details.some(s=>s.includes('billing-api')),'billing repository in visible details')
+     assert(details.some(s=>s.includes('shipping-api')),'shipping repository in visible details')
+     const bill=page.getByRole('button',{name:/Fix checkout retry.*billing-api/})
+     const ship=page.getByRole('button',{name:/Fix checkout retry.*shipping-api/})
+     await bill.click(); await ship.click()
+     assert.deepEqual(await page.evaluate(()=>window.opened),['billing-api','shipping-api'])
+    }else {
+     assert(details.filter(s=>s==='Fix checkout retry').length>=2,'both chat subtitles omit repository')
+     assert(details.every(s=>!s.includes('billing-api')&&!s.includes('shipping-api')))
+    }
+   }else if(group==='workspace'){
+    if(after){
+     assert(body.includes('main · billing-api'))
+     assert(body.includes('main · shipping-api'))
+    }else{
+     assert(!body.includes('main · billing-api')&&!body.includes('main · shipping-api'))
+     assert((await page.getByText('main',{exact:true}).count())>=2)
+    }
+   }else{
+    assert(body.includes('billing-api')&&body.includes('shipping-api'))
+    // Project group heading is present; row subtitle is not repeated project identity.
+    assert.equal(await page.getByText('Fix checkout retry',{exact:true}).count(),2)
+    assert(!body.includes('billing-api · Fix checkout retry'))
+   }
+   assert.equal(await page.getByText('Read project notes',{exact:true}).count(),1,'folder with project = name does not repeat project')
+   assert.deepEqual(errors,[],'no browser errors')
+   console.log('PASS',phase,group)
+  }finally{await page.close()}
+ }
+} finally {await browser.close();server.close()}
