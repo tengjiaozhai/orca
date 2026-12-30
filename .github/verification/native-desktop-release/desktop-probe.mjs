@@ -4,7 +4,6 @@ import { promisify } from 'node:util'
 import { openSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
-import {createServer} from 'node:http'
 const run = promisify(execFile)
 const root=resolve(process.env.PROBE_ROOT)
 const out=join(root,'artifacts');mkdirSync(out,{recursive:true})
@@ -24,7 +23,17 @@ writeFileSync(join(testRepo,'README.md'),'# Disposable Orca project\n\nA native 
 writeFileSync(join(testRepo,'probe.txt'),'first line\nsecond line\nthird line\n')
 mkdirSync(join(testRepo,'src'),{recursive:true});writeFileSync(join(testRepo,'src','index.js'),'export const answer = 42\n')
 git('add','-A');git('commit','-qm','seed test repository')
-let app,browser,page,server
+const initial=git('rev-parse','HEAD')
+const upstream=join(root,'upstream.git'),fork=join(root,'fork.git'),upstreamClone=join(root,'upstream-clone')
+const runGit=(cwd,...args)=>execFileSync('git',args,{cwd,env,encoding:'utf8'}).trim()
+runGit(root,'init','--bare','--initial-branch=main',upstream);runGit(root,'init','--bare','--initial-branch=main',fork);
+git('remote','add','origin',fork);git('remote','add','upstream',upstream);git('push','-u','origin','main');git('push','upstream','main');
+writeFileSync(join(testRepo,'fork.txt'),'fork-only main\n');git('add','fork.txt');git('commit','-qm','fork diverges');git('push','origin','main');const forkHead=git('rev-parse','HEAD')
+runGit(root,'clone',upstream,upstreamClone);runGit(upstreamClone,'config','user.name','Upstream Test');runGit(upstreamClone,'config','user.email','upstream-test@example.invalid');
+writeFileSync(join(upstreamClone,'upstream.txt'),'upstream first\n');runGit(upstreamClone,'add','upstream.txt');runGit(upstreamClone,'commit','-qm','upstream first');runGit(upstreamClone,'push','origin','main');const upstreamCached=runGit(upstreamClone,'rev-parse','HEAD');git('fetch','upstream');
+writeFileSync(join(upstreamClone,'upstream.txt'),'upstream second\n');runGit(upstreamClone,'add','upstream.txt');runGit(upstreamClone,'commit','-qm','upstream advances');runGit(upstreamClone,'push','origin','main');const upstreamHead=runGit(upstreamClone,'rev-parse','HEAD');
+record('actual-fork-and-upstream-tips',{initial,forkHead,upstreamCached,upstreamHead,localTrackingUpstream:git('rev-parse','upstream/main')})
+let app,browser,page
 async function snapshot(name){
  const text=await page.locator('body').innerText({timeout:5000}).catch(e=>String(e))
  const controls=await page.locator('button:visible, [role=button]:visible, [role=option]:visible, input:visible').evaluateAll(els=>els.slice(0,150).map(e=>({text:(e.innerText??'').trim().slice(0,140),aria:e.getAttribute('aria-label'),title:e.getAttribute('title'),placeholder:e.getAttribute('placeholder')}))).catch(()=>[])
@@ -66,49 +75,28 @@ async function main(){
  const entry=findMatching(added??list,x=>typeof x.id==='string'&&typeof x.path==='string'&&resolve(x.path)===testRepo)||findMatching(list,x=>typeof x.id==='string'&&typeof x.path==='string'&&resolve(x.path)===testRepo)
  if(!entry){record('project-not-created','No exact seeded repo returned by actual CLI.');return}
  await snapshot('03-project-added')
- const created=await cli(['worktree','create','--repo','id:'+entry.id,'--name','native-desktop-probe','--branch','native-desktop-probe','--base-branch','main','--setup','skip','--no-parent','--json'])
- const gitList=git('worktree','list','--porcelain');record('git-worktree-list',gitList)
- const paths=gitList.split('\n').filter(s=>s.startsWith('worktree ')).map(s=>s.slice(9))
- const child=paths.find(p=>resolve(p)!==testRepo)
- if(!created||!child||!existsSync(join(child,'probe.txt'))){record('workspace-not-created','Expected real second Git worktree missing.');return}
- await cli(['worktree','list','--repo','id:'+entry.id,'--json'])
- // Normal app testing with two isolated browser profiles and a local-only demo site.
- const actions=[]
- server=createServer((req,res)=>{
-  const u=new URL(req.url,'http://127.0.0.1');
-  if(u.pathname==='/login'){const account=u.searchParams.get('account');if(!['alpha','beta'].includes(account)){res.writeHead(400);res.end();return}res.setHeader('Set-Cookie','demo_auth='+account+'; Path=/; SameSite=Lax');res.writeHead(303,{Location:'/account'});res.end();return}
-  if(u.pathname==='/logout'){res.setHeader('Set-Cookie','demo_auth=; Max-Age=0; Path=/');res.writeHead(303,{Location:'/account'});res.end();return}
-  const account=(req.headers.cookie??'').match(/(?:^|; )demo_auth=(alpha|beta)(?:;|$)/)?.[1]??'signed-out';actions.push({path:u.pathname,account});
-  res.setHeader('Content-Type','text/html; charset=utf-8');res.end('<!doctype html><title>Profile demo</title><main><h1>Account '+account+'</h1><a href="/login?account=alpha">Sign in as alpha demo</a><a href="/login?account=beta">Sign in as beta demo</a><a href="/logout">Sign out demo</a></main>')
- });
- await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)})
- const origin='http://127.0.0.1:'+server.address().port;const account=origin+'/account';
- const call=args=>cli(['browser',...args,'--json'],child)
- const profileId=r=>r?.result?.profileId??r?.result?.profile?.id??r?.result?.id
- const p1=await call(['tab','profile','create','--label','Isolated alpha demo','--scope','isolated'])
- const p2=await call(['tab','profile','create','--label','Isolated beta demo','--scope','isolated'])
- const a=profileId(p1),b=profileId(p2);record('profile-create',{a,b});
- if(!a||!b||a===b){record('profile-not-ready','No distinct actual profile IDs');return}
- const open=async(profile,cwd)=>cli(['browser','tab','create','--url',account,'--profile',profile,'--worktree','path:'+cwd,'--json'],cwd)
- const id=x=>x?.result?.browserPageId??x?.result?.tab?.browserPageId
- const pageA=id(await open(a,child));const pageB=id(await open(b,testRepo));if(!pageA||!pageB||pageA===pageB){record('profile-tabs-not-ready','No distinct real tabs');return}
- const act=(id,args)=>call([...args,'--page',id])
- const state=async(id)=>{await act(id,['wait','--selector','h1']);return await act(id,['eval','--expression','document.querySelector("h1").textContent'])}
- const initialA=await state(pageA),initialB=await state(pageB);record('isolated-initial',{initialA,initialB})
- if(initialA?.result?.value!=='Account signed-out'||initialB?.result?.value!=='Account signed-out'){record('profile-not-ready','initial signed-out controls not proven');return}
- await act(pageA,['click','--selector','a[href="/login?account=alpha"]']);await act(pageA,['wait','--text','Account alpha'])
- const alphaA=await state(pageA);await act(pageB,['reload']);const untouchedB=await state(pageB);record('alpha-profile-signin-control',{alphaA,untouchedB})
- await act(pageB,['click','--selector','a[href="/login?account=beta"]']);await act(pageB,['wait','--text','Account beta'])
- const betaB=await state(pageB);await act(pageA,['reload']);const stillA=await state(pageA);record('beta-profile-signin-control',{betaB,stillA})
- if(alphaA?.result?.value!=='Account alpha'||betaB?.result?.value!=='Account beta'){record('profile-control-incomplete','Actual demo sign-in not established in both panes');return}
- await act(pageA,['click','--selector','a[href="/logout"]']);await act(pageA,['wait','--text','Account signed-out']);const outA=await state(pageA);await act(pageB,['reload']);const stillB=await state(pageB)
- record('profile-signout-control',{outA,stillB,requests:actions})
- await call(['tab','profile','set-default','--profile',b])
- const defaultTab=id(await cli(['browser','tab','create','--url',account,'--worktree','path:'+child,'--json'],child))
- if(defaultTab)record('new-default-profile-after-set',{tab:defaultTab,state:await state(defaultTab)})
- await call(['tab','profile','list'])
- await call(['tab','profile','set-default','--profile','default'])
- await snapshot('04-isolated-profile-controls')
+ // Real fork and upstream started at the same initial commit and diverged normally.
+ const createFrom=async(name,base)=>{
+  const args=['worktree','create','--repo','id:'+entry.id,'--name',name,'--branch',name,'--setup','skip','--no-parent',...(base?['--base-branch',base]:[]),'--json']
+  const result=await cli(args)
+  const info=git('worktree','list','--porcelain').split('\n\n').map(block=>({path:block.split('\n').find(x=>x.startsWith('worktree '))?.slice(9),branch:block.split('\n').find(x=>x.startsWith('branch '))?.slice(7)})).find(x=>x.branch==='refs/heads/'+name)
+  if(!info?.path){record('workspace-create-inconclusive',{name,base,result});return null}
+  const head=runGit(info.path,'rev-parse','HEAD'),files={upstream:existsSync(join(info.path,'upstream.txt'))?readFileSync(join(info.path,'upstream.txt'),'utf8'):null,fork:existsSync(join(info.path,'fork.txt'))?readFileSync(join(info.path,'fork.txt'),'utf8'):null}
+  const show=await cli(['worktree','show','--worktree','path:'+info.path,'--json'],info.path)
+  const output={name,base,head,files,localMain:git('rev-parse','main'),originMain:git('rev-parse','origin/main'),upstreamMain:git('rev-parse','upstream/main'),view:show?.result}
+  record('actual-worktree-base-'+name,output);return output
+ }
+ const originControl=await createFrom('fork-review','origin/main')
+ if(!originControl||originControl.head!==forkHead){record('origin-base-unexpected','Origin control missing or unexpected');return}
+ // Explicit upstream branch selection should never silently resolve to the differently named remote's tip.
+ const selected=await createFrom('upstream-review','upstream/main')
+ const upstreamAfter=git('rev-parse','upstream/main')
+ record('explicit-upstream-control',{selectedHead:selected?.head,remoteTip:upstreamHead,oldCachedTip:upstreamCached,postCreateTracking:upstreamAfter,localMain:git('rev-parse','main'),forkHead})
+ // Explicit freshly fetched ref is a separate ordinary control; no timing assumption or forced delay.
+ git('fetch','upstream')
+ const full=await createFrom('upstream-full-ref','refs/remotes/upstream/main')
+ record('explicit-full-ref-control',{selectedHead:full?.head,expected:upstreamHead,localMain:git('rev-parse','main'),forkHead})
+ await snapshot('04-git-fork-worktrees')
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));process.exitCode=1}
-finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}if(server)await new Promise(r=>server.close(r))}
+finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}}
