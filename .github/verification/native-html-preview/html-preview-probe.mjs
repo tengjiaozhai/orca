@@ -89,22 +89,29 @@ async function main(){
  const read=(dir,name)=>readFileSync(join(dir,name),'utf8')
  const baseUnchanged=()=>read(testRepo,'index.html')===baseHtml&&read(testRepo,'style.css')===baseCss&&read(testRepo,'badge.svg')===baseSvg
  let openCount=0
+ // The release's public rendered Electron webview control is labelled "HTML preview".
+ // No access to capability URLs or app private state. Background launch may hide the window.
+ const guestDiagnostics=async()=>await page.locator('webview[aria-label="HTML preview"]').evaluateAll(els=>els.map(w=>{
+   const r=w.getBoundingClientRect()
+   return {width:r.width,height:r.height,display:getComputedStyle(w).display,visibility:getComputedStyle(w).visibility,connected:w.isConnected,canReadGuestDom:typeof w.executeJavaScript==='function'}
+ }))
+ let lastGuestError=null
  const guestDom=async()=>{
-   // Read-only DOM inspection of actual visible sandboxed Electron webview, not app state.
-   // Do not print preview capability URLs or grant IDs.
-   const visible=page.locator('webview[src^="orca-preview:"]:visible')
-   const result=[]
-   for(const v of await visible.all()){
-     try{
-      const data=await v.evaluate(async w=>await w.executeJavaScript('({heading:document.querySelector("h1")?.textContent?.trim(),color:document.querySelector("h1")?getComputedStyle(document.querySelector("h1")).color:null,image:document.querySelector("img")?{loaded:document.querySelector("img").complete,width:document.querySelector("img").naturalWidth,height:document.querySelector("img").naturalHeight}:null})'))
-      result.push(data)
-     }catch{}
-   }
-   return result
+   const all=page.locator('webview[aria-label="HTML preview"]')
+   const diagnostics=await guestDiagnostics()
+   const actuallyVisible=diagnostics.flatMap((d,i)=>d.width>0&&d.height>0&&d.display!=='none'&&d.visibility!=='hidden'?[i]:[])
+   const candidates=diagnostics.length===1?[0]:actuallyVisible
+   if(candidates.length!==1)return []
+   try{
+     const data=await all.nth(candidates[0]).evaluate(async w=>await w.executeJavaScript('({heading:document.querySelector("h1")?.textContent?.trim(),color:document.querySelector("h1")?getComputedStyle(document.querySelector("h1")).color:null,image:document.querySelector("img")?{loaded:document.querySelector("img").complete,width:document.querySelector("img").naturalWidth,height:document.querySelector("img").naturalHeight}:null})'))
+     lastGuestError=null
+     return [data]
+   }catch(e){lastGuestError=e?.name??'GuestReadError';return []}
  }
  async function verify(title,color,width){
    const ok=!!await waitFor(async()=>{const g=await guestDom();return g.length===1&&g[0]?.heading===title&&g[0]?.color===color&&g[0]?.image?.loaded===true&&g[0]?.image?.width===width&&g[0]?.image?.height===20},18000)
-   return {ok,rendered:await guestDom()}
+   const rendered=await guestDom()
+   return {ok,rendered,guestControls:await guestDiagnostics(),lastGuestError}
  }
  async function openSource(dir){
    const activated=await cli(['worktree','activate','--worktree','path:'+dir,'--json'],dir)
