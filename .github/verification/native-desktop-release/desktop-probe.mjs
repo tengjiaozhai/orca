@@ -98,6 +98,64 @@ async function main(){
  await waitFor(async()=>((await editorText())??'').includes('export const answer'),9000)
  record('nested-relative-file-open',{cliOpened:rel?.ok??false,reportedPath:rel?.result?.relativePath,editorText:await editorText(),actualContent:readFileSync(join(nested,'index.js'),'utf8')})
  await snapshot('06-relative-file-focus')
+ // This uses documented --focus rather than assuming the editor tab is selected.
+ const verifyFocus=async()=>await page.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))
+ const typeActual=async(m)=>{if(!await visibleEditor()||!await verifyFocus())return false;await page.keyboard.type(m,{delay:60});return !!(await waitFor(async()=>((await editorText())??'').includes(m),9000))}
+ const childFile=join(child,'probe.txt'),baseFile=join(testRepo,'probe.txt')
+ const select=async(cwd,file='probe.txt',line)=>{await cli(['file','open',file,'--worktree','path:'+cwd,...(line?['--line',String(line),'--column','1']:[]),'--focus','--json'],cwd);return await visibleEditor()}
+ await select(child,'probe.txt',3)
+ const switchMarker='UNSAVED_SWITCH_' 
+ const switchTyped=await typeActual(switchMarker)
+ const childBefore=readFileSync(childFile,'utf8')
+ record('switch-before',{typed:switchTyped,buffer:await editorText(),childDisk:childBefore})
+ if(!switchTyped||childBefore.includes(switchMarker)){record('draft-switch-not-run','No demonstrably unsaved marker.');return}
+ await cli(['worktree','activate','--worktree','path:'+testRepo,'--json'])
+ await select(testRepo)
+ const baseView=await editorText()
+ record('base-same-name-file',{buffer:baseView,isolated:!baseView?.includes(switchMarker),disk:readFileSync(baseFile,'utf8')})
+ await snapshot('07-base-same-name')
+ await cli(['worktree','activate','--worktree','path:'+child,'--json'])
+ await select(child)
+ const returned=await editorText()
+ record('switch-return',{buffer:returned,markerRetained:returned?.includes(switchMarker)??false,childDisk:readFileSync(childFile,'utf8'),baseDisk:readFileSync(baseFile,'utf8')})
+ await snapshot('08-return-unsaved')
+ if(!returned?.includes(switchMarker)){record('candidate-draft-switch-loss','Real before/after candidate; verify actual current main and duplicate, not assumed bug.');return}
+ if(!await verifyFocus()){record('draft-switch-save-skipped','Editor focus not confirmed.');return}
+ await page.keyboard.press('Control+s')
+ const afterSwitch=await waitFor(async()=>readFileSync(childFile,'utf8').includes(switchMarker),12000)
+ record('switch-saved',{saved:!!afterSwitch,child:readFileSync(childFile,'utf8'),base:readFileSync(baseFile,'utf8')})
+ if(!afterSwitch)return
+ await select(child,'probe.txt',3)
+ const renameMarker='UNSAVED_RENAME_'
+ const renameTyped=await typeActual(renameMarker)
+ record('rename-before',{typed:renameTyped,buffer:await editorText(),disk:readFileSync(childFile,'utf8')})
+ if(!renameTyped||readFileSync(childFile,'utf8').includes(renameMarker)){record('rename-not-run','No demonstrably unsaved rename marker.');return}
+ let row=page.locator('[data-file-explorer-row]').filter({has:page.getByText('probe.txt',{exact:true})}).first()
+ if(!await row.isVisible().catch(()=>false)){record('rename-not-run','No visible file row.');return}
+ await row.click({button:'right',timeout:5000})
+ await snapshot('09-file-rename-menu')
+ const menu=page.getByRole('menuitem',{name:/^Rename\b/i}).first()
+ if(!await menu.isVisible().catch(()=>false)){record('rename-not-run','No actual Rename menu item (first snapshot retained).');await page.keyboard.press('Escape');return}
+ await menu.click({timeout:5000})
+ const renameInput=page.locator('input:focus').first()
+ const val=await renameInput.inputValue({timeout:3000}).catch(()=>null)
+ record('rename-input',{value:val})
+ if(val!=='probe.txt'&&val!=='probe'){record('rename-not-run','Unexpected input; not editing.');return}
+ await renameInput.fill('renamed-probe.txt');await renameInput.press('Enter')
+ const renamedPath=join(child,'renamed-probe.txt')
+ await waitFor(async()=>existsSync(renamedPath),9000)
+ await snapshot('10-after-rename')
+ if(!existsSync(renamedPath)){record('rename-result','Rename blocked/awaiting user decision, no force or discard; inspect actual UI.');return}
+ await select(child,'renamed-probe.txt')
+ const movedBuffer=await editorText()
+ record('rename-return',{buffer:movedBuffer,markerRetained:movedBuffer?.includes(renameMarker)??false,oldExists:existsSync(childFile),newDisk:readFileSync(renamedPath,'utf8')})
+ await snapshot('11-renamed-editor-focus')
+ if(!movedBuffer?.includes(renameMarker)){record('candidate-draft-rename-loss','Real before/after candidate; needs exact current main and duplicate scope.');return}
+ if(!await verifyFocus()){record('rename-save-skipped','No editor focus.');return}
+ await page.keyboard.press('Control+s')
+ const moveSaved=await waitFor(async()=>readFileSync(renamedPath,'utf8').includes(renameMarker),12000)
+ record('rename-save',{saved:!!moveSaved,newDisk:readFileSync(renamedPath,'utf8'),oldExists:existsSync(childFile),baseDisk:readFileSync(baseFile,'utf8')})
+ await snapshot('12-rename-saved')
 
  await cli(['worktree','show','--worktree','path:'+child,'--json'],child)
 }
