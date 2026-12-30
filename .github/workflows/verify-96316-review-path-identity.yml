@@ -1,0 +1,84 @@
+name: Verify commit-action case identity on native macOS Intel
+on:
+  push:
+    branches: [verify/96316-macos-intel-proof-20261231]
+permissions:
+  contents: read
+env:
+  BASE: 158429fc29e6ea2e344927a3947cd2a5c9c647df
+  PRODUCTION: 284cfaf526617df2fd6dda62693142725a85d22d
+  CI: '1'
+  NO_COLOR: '1'
+  ORCA_BACKGROUND_LAUNCH: '1'
+  ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+  GOMAXPROCS: '2'
+  RAYON_NUM_THREADS: '2'
+jobs:
+  native-case:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 12
+          persist-credentials: false
+      - name: Isolate native proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "$PRODUCTION^")" = "$BASE"
+          if [ "$RUNNER_OS" = Windows ]; then
+            root="$(cygpath -u "$RUNNER_TEMP")"
+          else
+            root="$RUNNER_TEMP"
+          fi
+          proof="$root/pr96316-review-proof"
+          mkdir -p "$proof"
+          cp .github/verification/pr96316-review-proof/* "$proof/"
+          printf 'PROOF_DIR=%s\n' "$proof" >> "$GITHUB_ENV"
+          git checkout --detach "$PRODUCTION"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - name: Native case-insensitive filesystem actual Git before and after
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          proof="$PROOF_DIR"
+          root="$proof/case-repos"
+          mkdir -p "$root"
+          # If a hosted macOS runner itself uses case-sensitive APFS, mount a disposable
+          # native case-insensitive APFS disk image. Never fake case behavior with config.
+          if [ "$RUNNER_OS" = macOS ] && ! node -e 'const f=require("fs"),p=require("path"),a=p.join(process.argv[1],"CASE-PROBE"),b=p.join(process.argv[1],"case-probe");f.writeFileSync(a,"probe");const ok=f.existsSync(b);f.unlinkSync(a);process.exit(ok?0:1)' "$root"; then
+            hdiutil create -size 192m -fs APFS -volname OrcaCaseProof -type SPARSE "$proof/native-case.sparseimage" >/dev/null
+            hdiutil attach -nobrowse -mountpoint "$root" "$proof/native-case.sparseimage" >/dev/null
+            trap 'hdiutil detach "$root" >/dev/null || true' EXIT
+          fi
+          script=".native-case-replay.ts"
+          cp "$proof/native-case-replay.ts" "$script"
+          export TSX_TSCONFIG_PATH=config/tsconfig.node.json
+          export NODE_OPTIONS=--conditions=orca-source
+          git checkout --detach "$BASE"
+          node --import tsx "$script" before "$root" | tee "$proof/native-case-before.json"
+          git checkout --detach "$PRODUCTION"
+          node --import tsx "$script" after "$root" | tee "$proof/native-case-after.json"
+          rm -f "$script"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-case-proof-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/pr96316-review-proof/native-case-*.json
+          retention-days: 7
+          if-no-files-found: error
