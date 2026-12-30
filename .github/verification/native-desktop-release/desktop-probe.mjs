@@ -22,7 +22,14 @@ git('init','-qb','main');git('config','user.name','Desktop Test');git('config','
 writeFileSync(join(testRepo,'README.md'),'# Disposable Orca project\n\nA native desktop verification fixture.\n')
 writeFileSync(join(testRepo,'probe.txt'),'first line\nsecond line\nthird line\n')
 mkdirSync(join(testRepo,'src'),{recursive:true});writeFileSync(join(testRepo,'src','index.js'),'export const answer = 42\n')
-git('add','-A');git('commit','-qm','seed test repository')
+const bom=Buffer.from([0xef,0xbb,0xbf]);
+const fixtures=[
+ {name:'bom-crlf.ps1',prefix:bom,sep:'\r\n',lines:['# ordinary PowerShell script','Write-Output "你好"','# third line']},
+ {name:'plain-crlf.txt',prefix:Buffer.alloc(0),sep:'\r\n',lines:['first line','second line','third line']},
+ {name:'bom-lf.txt',prefix:bom,sep:'\n',lines:['first line','second line','third line']}
+];
+for(const fi of fixtures){fi.initial=Buffer.concat([fi.prefix,Buffer.from(fi.lines.join(fi.sep)+fi.sep)]);writeFileSync(join(testRepo,fi.name),fi.initial)}
+git('config','core.autocrlf','false');git('add','-A');git('commit','-qm','seed test repository')
 let app,browser,page
 async function snapshot(name){
  const text=await page.locator('body').innerText({timeout:5000}).catch(e=>String(e))
@@ -71,41 +78,34 @@ async function main(){
  const child=paths.find(p=>resolve(p)!==testRepo)
  if(!created||!child||!existsSync(join(child,'probe.txt'))){record('workspace-not-created','Expected real second Git worktree missing.');return}
  await cli(['worktree','list','--repo','id:'+entry.id,'--json'])
- // Actual disabled schedules on the native app. No run-now, no provider sign-in, no credentials.
- const cmd=(args,cwd=testRepo)=>cli(['automations',...args,'--json'],cwd)
- const findAutomation=x=>findMatching(x,a=>typeof a.id==='string'&&typeof a.name==='string'&&/Disposable/.test(a.name))
- const createdAutomation=await cmd(['create','--name','Disposable weekday review','--trigger','weekdays','--time','09:00','--timezone','Asia/Shanghai','--prompt','Review seeded changes only','--provider','codex','--repo','id:'+entry.id,'--setup','skip','--precheck','test -f README.md','--precheck-timeout','20','--disabled'])
- const item=findAutomation(createdAutomation);if(!item){record('automation-create-incomplete',createdAutomation);return}
- const id=item.id
- const show=async(id)=>findAutomation(await cmd(['show',id]))
- const before=await show(id);record('disabled-automation-before',before)
- if(!before){record('automation-not-inspected','Actual show did not return automation');return}
- // Do not accidentally create a scheduled live provider. Only edit paused tasks and never invoke run.
- const afterPrompt=await cmd(['edit',id,'--prompt','Review seeded changes and list checks'])
- record('edit-prompt-result',findAutomation(afterPrompt))
- const promptState=await show(id);record('after-prompt-only',promptState)
- await cmd(['edit',id,'--precheck-timeout','45'])
- const timeoutState=await show(id);record('after-precheck-timeout-only',timeoutState)
- await cmd(['edit',id,'--trigger','weekdays','--time','10:15','--timezone','America/Los_Angeles','--disabled'])
- const timeState=await show(id);record('after-timezone-schedule-edit',timeState)
- // User changes a paused project's automation from per-run worktrees to a specific existing workspace, and then back.
- const existingMove=await cmd(['edit',id,'--workspace','path:'+child,'--reuse-session','--disabled'],child)
- const afterExisting=await show(id);record('edit-target-existing',{result:findAutomation(existingMove),state:afterExisting})
- const backToRepo=await cmd(['edit',id,'--repo','id:'+entry.id,'--fresh-session','--disabled'],child)
- const afterRepo=await show(id);record('edit-target-back-to-repo',{result:findAutomation(backToRepo),state:afterRepo})
- // Explicit workspace-mode control if defaults are intentionally not inferred on edit.
- const explicitNew=await cmd(['edit',id,'--repo','id:'+entry.id,'--workspace-mode','new-per-run','--setup','skip','--fresh-session','--disabled'],child)
- const afterExplicit=await show(id);record('edit-target-explicit-mode',{result:findAutomation(explicitNew),state:afterExplicit})
-
- // Separate normal existing-workspace paused automation and explicit reuse/fresh toggle.
- const existing=await cmd(['create','--name','Disposable workspace digest','--trigger','daily','--time','08:50','--timezone','Asia/Shanghai','--prompt','Summarize seeded workspace','--provider','codex','--workspace','path:'+child,'--reuse-session','--disabled'],child)
- const ex=findAutomation(existing);if(!ex){record('existing-automation-incomplete',existing);return}
- const exBefore=await show(ex.id);await cmd(['edit',ex.id,'--name','Disposable workspace digest renamed'],child);const exRenamed=await show(ex.id);await cmd(['edit',ex.id,'--fresh-session'],child);const exFresh=await show(ex.id)
- record('workspace-session-controls',{exBefore,exRenamed,exFresh})
- const all=await cmd(['list']);record('paused-list-count',all?.result)
- await cmd(['remove',ex.id]);await cmd(['remove',id])
- const after=await cmd(['list']);record('removed-list',after?.result)
- await snapshot('04-automation-audit')
+ await cli(['worktree','activate','--worktree','path:'+child,'--json'])
+ const lines=()=>page.locator('.monaco-editor:visible .view-lines .view-line')
+ const normal=async()=>((await lines().allTextContents()).join('\n')).replace(/\u00a0/g,' ')
+ const row=name=>page.locator('[data-file-explorer-row]').filter({has:page.getByText(name,{exact:true})}).first()
+ const marker=' EDITMARKER'
+ for(const fi of fixtures){
+   const p=join(child,fi.name),before=readFileSync(p)
+   if(!before.equals(fi.initial)){record('encoding-checkout-control-fail',{name:fi.name,before:before.toString('hex'),expected:fi.initial.toString('hex')});continue}
+   const visible=await waitFor(async()=>await row(fi.name).isVisible(),18000)
+   if(!visible){record('encoding-row-not-ready',{name:fi.name});continue}
+   await row(fi.name).dblclick()
+   const target=await waitFor(async()=>{const x=lines().filter({hasText:fi.lines[2]}).first();return await x.isVisible()?x:null},25000)
+   if(!target){record('encoding-editor-not-ready',{name:fi.name,buffer:await normal()});continue}
+   await target.click()
+   if(!await page.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))){record('encoding-focus-not-ready',{name:fi.name});continue}
+   await page.keyboard.press('End')
+   await page.keyboard.type(marker,{delay:90})
+   const expectedLine=fi.lines[2]+marker
+   const visibleMarker=await waitFor(async()=>((await normal()).includes(expectedLine)),12000)
+   record('encoding-actual-draft',{name:fi.name,visibleMarker:!!visibleMarker,buffer:await normal(),diskStillInitial:readFileSync(p).equals(fi.initial)})
+   if(!visibleMarker||!readFileSync(p).equals(fi.initial)){record('encoding-harness-incomplete',{name:fi.name});continue}
+   await page.keyboard.press('Control+s')
+   const saved=await waitFor(async()=>readFileSync(p).includes(Buffer.from(marker)),15000)
+   const after=readFileSync(p),expected=Buffer.concat([fi.prefix,Buffer.from([...fi.lines.slice(0,2),expectedLine].join(fi.sep)+fi.sep)])
+   const hasBOM=after.subarray(0,3).equals(bom)
+   record('encoding-save-result',{name:fi.name,saved:!!saved,exact:after.equals(expected),bomBefore:fi.prefix.length===3,bomAfter:hasBOM,before:before.toString('hex'),after:after.toString('hex'),expected:expected.toString('hex'),baseUnchanged:readFileSync(join(testRepo,fi.name)).equals(fi.initial)})
+   await snapshot('encoding-'+fi.name)
+ }
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));process.exitCode=1}
 finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}}
