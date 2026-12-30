@@ -1,0 +1,81 @@
+name: Independently verify maintainer's exact commit-action revision
+on:
+  push:
+    branches: [verify/96316-maintainer-head-20261231]
+permissions:
+  contents: read
+env:
+  TARGET: 96280a772495ac704ff03acfa77d7e8dac715ca6
+  CI: '1'
+  NO_COLOR: '1'
+  ORCA_BACKGROUND_LAUNCH: '1'
+  ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+  GOMAXPROCS: '2'
+  RAYON_NUM_THREADS: '2'
+jobs:
+  real-git:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Isolate replay scripts outside source checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Windows ]; then root="$(cygpath -u "$RUNNER_TEMP")"; else root="$RUNNER_TEMP"; fi
+          proof="$root/maintainer-96316"
+          mkdir -p "$proof"
+          cp .github/verification/pr96316-maintainer-proof/* "$proof/"
+          printf 'PROOF_DIR=%s\n' "$proof" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TARGET }}
+          persist-credentials: false
+      - name: Verify exact maintainer source
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$TARGET" && test -z "$(git status --porcelain --untracked-files=all)"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - name: Replay actual Git commit actions with preserved/overwritten file bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$PROOF_DIR"
+          root="$proof/repos"
+          mkdir -p "$root"
+          export TSX_TSCONFIG_PATH=config/tsconfig.node.json
+          export NODE_OPTIONS=--conditions=orca-source
+          if [ "$RUNNER_OS" = Linux ]; then
+            cp "$proof/maintainer-linux.ts" .maintainer-linux.ts
+            node --import tsx .maintainer-linux.ts "$root" | tee "$proof/linux-results.json"
+            rm -f .maintainer-linux.ts
+          else
+            if [ "$RUNNER_OS" = macOS ] && ! node -e 'const f=require("fs"),p=require("path"),a=p.join(process.argv[1],"CASE-PROBE"),b=p.join(process.argv[1],"case-probe");f.writeFileSync(a,"probe");const ok=f.existsSync(b);f.unlinkSync(a);process.exit(ok?0:1)' "$root"; then
+              hdiutil create -size 192m -fs APFS -volname OrcaCaseProof -type SPARSE "$proof/native-case.sparseimage" >/dev/null
+              hdiutil attach -nobrowse -mountpoint "$root" "$proof/native-case.sparseimage" >/dev/null
+              trap 'hdiutil detach "$root" >/dev/null || true' EXIT
+            fi
+            cp "$proof/maintainer-native.ts" .maintainer-native.ts
+            node --import tsx .maintainer-native.ts after "$root" | tee "$proof/native-results.json"
+            rm -f .maintainer-native.ts
+          fi
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: maintainer-proof-${{ matrix.os }}
+          path: ${{ runner.temp }}/maintainer-96316/*-results.json
+          retention-days: 7
+          if-no-files-found: error
