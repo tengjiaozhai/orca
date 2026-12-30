@@ -4,6 +4,7 @@ import { promisify } from 'node:util'
 import { openSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
+import {createServer} from 'node:http'
 const run = promisify(execFile)
 const root=resolve(process.env.PROBE_ROOT)
 const out=join(root,'artifacts');mkdirSync(out,{recursive:true})
@@ -23,7 +24,7 @@ writeFileSync(join(testRepo,'README.md'),'# Disposable Orca project\n\nA native 
 writeFileSync(join(testRepo,'probe.txt'),'first line\nsecond line\nthird line\n')
 mkdirSync(join(testRepo,'src'),{recursive:true});writeFileSync(join(testRepo,'src','index.js'),'export const answer = 42\n')
 git('add','-A');git('commit','-qm','seed test repository')
-let app,browser,page
+let app,browser,page,server
 async function snapshot(name){
  const text=await page.locator('body').innerText({timeout:5000}).catch(e=>String(e))
  const controls=await page.locator('button:visible, [role=button]:visible, [role=option]:visible, input:visible').evaluateAll(els=>els.slice(0,150).map(e=>({text:(e.innerText??'').trim().slice(0,140),aria:e.getAttribute('aria-label'),title:e.getAttribute('title'),placeholder:e.getAttribute('placeholder')}))).catch(()=>[])
@@ -71,66 +72,53 @@ async function main(){
  const child=paths.find(p=>resolve(p)!==testRepo)
  if(!created||!child||!existsSync(join(child,'probe.txt'))){record('workspace-not-created','Expected real second Git worktree missing.');return}
  await cli(['worktree','list','--repo','id:'+entry.id,'--json'])
- // The UI is activated via a normal public CLI command, in a fully isolated CI display.
+ // Two ordinary local development pages, no outbound traffic or private browser data.
+ const actions=[]
+ server=createServer((req,res)=>{
+  const u=new URL(req.url,'http://127.0.0.1');const bucket=u.pathname.startsWith('/b')?'B':'A';
+  if(req.method==='POST'){let body='';req.on('data',v=>body+=v);req.on('end',()=>{actions.push({path:u.pathname,body});res.writeHead(303,{Location:u.pathname+'?saved=1'});res.end()});return}
+  res.setHeader('Content-Type','text/html; charset=utf-8');
+  res.end('<!doctype html><title>Local project '+bucket+'</title><main><h1>Task '+bucket+'</h1><p>'+u.pathname+'</p><form method="post"><label>Note <input name="note" id="note"></label><button type="submit">Save note</button></form><a href="/'+bucket.toLowerCase()+'/details">Details</a><a href="/'+bucket.toLowerCase()+'#section">Section</a><button id="change" onclick="document.getElementById(\'message\').textContent=\'Message changed\'">Update message</button><p id="message">Original message</p></main>')
+ });
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)})
+ const origin='http://127.0.0.1:'+server.address().port;const A=origin+'/a',B=origin+'/b';
  await cli(['worktree','activate','--worktree','path:'+child,'--json'])
- const opened=await cli(['file','open','probe.txt','--worktree','path:'+child,'--line','2','--column','1','--focus','--json'],child)
- const visibleEditor=async()=>await waitFor(async()=>{const e=page.locator('.monaco-editor:visible').first();return await e.isVisible()?e:null},25000)
- const editorText=async()=>await page.locator('.monaco-editor:visible .view-lines').first().innerText({timeout:5000}).catch(()=>null)
- let editor=await visibleEditor()
- await snapshot('04-focused-positioned-file')
- if(!opened||!editor){record('focus-position-probe',{editorVisible:!!editor,cliOpened:opened?.ok??false,note:'No editor shown after documented --focus; no typing attempted; check host/app flags before claiming.'});return}
- const focus=await page.evaluate(()=>({tag:document.activeElement?.tagName,className:String(document.activeElement?.className??''),inMonaco:!!document.activeElement?.closest('.monaco-editor')}))
- record('focus-position-initial',{focus,buffer:await editorText()})
- if(!focus.inMonaco){record('focus-position-probe','Monaco is visible but input did not receive focus; cannot safely type.');return}
- const marker='POSITIONMARKER'
- await page.keyboard.type(marker,{delay:60})
- const markerVisible=await waitFor(async()=>((await editorText())??'').includes(marker),9000)
- record('focus-position-typed',{markerVisible:!!markerVisible,buffer:await editorText()})
- if(!markerVisible){record('focus-position-probe','Actual editor did not visibly contain the full marker; no save claim.');return}
- await page.keyboard.press('Control+s')
- const saved=await waitFor(async()=>readFileSync(join(child,'probe.txt'),'utf8').includes(marker),12000)
- const childText=readFileSync(join(child,'probe.txt'),'utf8'),baseText=readFileSync(join(testRepo,'probe.txt'),'utf8')
- record('documented-position-save',{saved:!!saved,childText,baseText,expectedPosition:childText==='first line\nPOSITIONMARKERsecond line\nthird line\n',isolated:baseText==='first line\nsecond line\nthird line\n'})
- await snapshot('05-focused-position-save')
- if(!saved)return
- const verifyFocus=async()=>await page.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))
- const typeActual=async(m)=>{if(!await visibleEditor()||!await verifyFocus())return false;await page.keyboard.type(m,{delay:60});return !!(await waitFor(async()=>((await editorText())??'').includes(m),9000))}
- const childFile=join(child,'probe.txt'),baseFile=join(testRepo,'probe.txt')
- const select=async(cwd,file='probe.txt',line=1)=>{await cli(['file','open',file,'--worktree','path:'+cwd,'--line',String(line),'--column','1','--focus','--json'],cwd);return await waitFor(async()=>((await editorText())??'').includes('first line')&&await verifyFocus(),12000)}
- await select(child,'probe.txt',3)
- const renameMarker='UNSAVED_RENAME_'
- const renameTyped=await typeActual(renameMarker)
- record('rename-before',{typed:renameTyped,buffer:await editorText(),disk:readFileSync(childFile,'utf8')})
- if(!renameTyped||readFileSync(childFile,'utf8').includes(renameMarker)){record('rename-not-run','No demonstrably unsaved rename marker.');return}
- let row=page.locator('[data-file-explorer-row]').filter({has:page.getByText('probe.txt',{exact:true})}).first()
- if(!await row.isVisible().catch(()=>false)){record('rename-not-run','No visible file row.');return}
- await row.click({button:'right',timeout:5000})
- await snapshot('09-file-rename-menu')
- const menu=page.getByRole('menuitem',{name:/^Rename\b/i}).first()
- if(!await menu.isVisible().catch(()=>false)){record('rename-not-run','No actual Rename menu item (first snapshot retained).');await page.keyboard.press('Escape');return}
- await menu.click({timeout:5000})
- const renameInput=page.locator('input:focus').first()
- const val=await renameInput.inputValue({timeout:3000}).catch(()=>null)
- record('rename-input',{value:val})
- if(val!=='probe.txt'&&val!=='probe'){record('rename-not-run','Unexpected input; not editing.');return}
- await renameInput.fill('renamed-probe.txt');await renameInput.press('Enter')
- const renamedPath=join(child,'renamed-probe.txt')
- await waitFor(async()=>existsSync(renamedPath),9000)
- await snapshot('10-after-rename')
- if(!existsSync(renamedPath)){record('rename-result','Rename blocked/awaiting user decision, no force or discard; inspect actual UI.');return}
- await select(child,'renamed-probe.txt',1)
- await waitFor(async()=>((await editorText())??'').includes('POSITIONMARKER'),12000)
- const movedBuffer=await editorText()
- record('rename-return',{buffer:movedBuffer,markerRetained:movedBuffer?.includes(renameMarker)??false,oldExists:existsSync(childFile),newDisk:readFileSync(renamedPath,'utf8')})
- await snapshot('11-renamed-editor-focus')
- if(!movedBuffer?.includes(renameMarker)){record('candidate-draft-rename-loss','Real before/after candidate; needs exact current main and duplicate scope.');return}
- if(!await verifyFocus()){record('rename-save-skipped','No editor focus.');return}
- await page.keyboard.press('Control+s')
- const moveSaved=await waitFor(async()=>readFileSync(renamedPath,'utf8').includes(renameMarker),12000)
- record('rename-save',{saved:!!moveSaved,newDisk:readFileSync(renamedPath,'utf8'),oldExists:existsSync(childFile),baseDisk:readFileSync(baseFile,'utf8')})
- await snapshot('12-rename-saved')
-
- await cli(['worktree','show','--worktree','path:'+child,'--json'],child)
+ const createdA=await cli(['browser','tab','create','--url',A,'--worktree','path:'+child,'--focus','--json'],child);
+ const pageA=createdA?.result?.browserPageId??createdA?.result?.tab?.browserPageId;
+ if(!pageA){record('browser-not-ready','Actual CLI tab create did not return a page ID');return}
+ const snap=(id,more=[])=>cli(['browser','snapshot','--page',id,...more,'--json'],child);
+ const sa=await snap(pageA); record('browser-a-load',{pageA,result:sa?.result});
+ const createdB=await cli(['browser','tab','create','--url',B,'--worktree','path:'+testRepo,'--json'],testRepo);
+ const pageB=createdB?.result?.browserPageId??createdB?.result?.tab?.browserPageId;
+ if(!pageB||pageA===pageB){record('browser-b-not-ready','Separate native browser page not established');return}
+ const sb=await snap(pageB);record('browser-b-load',{pageB,result:sb?.result});
+ const command=(args,id)=>cli(['browser',...args,'--page',id,'--json'],child);
+ const action=(args,id,expected)=>cli(['browser',...args,'--page',id,'--expect-url',expected,'--json'],child);
+ await command(['wait','--text','Task A'],pageA);await command(['wait','--text','Task B'],pageB);
+ const guardedWrong=await action(['fill','--selector','#note','--value','WRONG_PAGE'],pageB,A)
+ const bValue1=await command(['eval','--expression','document.querySelector("#note").value'],pageB)
+ const filled=await action(['fill','--selector','#note','--value','alpha note'],pageA,A)
+ const aValue=await command(['eval','--expression','document.querySelector("#note").value'],pageA)
+ const bValue2=await command(['eval','--expression','document.querySelector("#note").value'],pageB)
+ record('cross-workspace-guard',{guardedWrong,filled,aValue,bValue1,bValue2,actions})
+ if(!filled?.ok){record('browser-actions-not-ready','No actual successful fill control.');return}
+ await action(['click','--selector','button[type=submit]'],pageA,A)
+ await waitFor(async()=>actions.length===1,12000)
+ record('native-form-posts',{actions})
+ const after=await snap(pageA);record('after-submit',{result:after?.result});
+ await command(['goto','--url',A],pageA)
+ await command(['wait','--text','Task A'],pageA)
+ await snap(pageA,['--interactive','--delta'])
+ await command(['click','--selector','#change'],pageA)
+ const delta=await snap(pageA,['--delta']);const changed=await command(['eval','--expression','document.querySelector("#message").textContent'],pageA)
+ record('native-delta-after-dom-change',{delta,changed});
+ await command(['click','--selector','a[href="/a/details"]'],pageA)
+ await command(['wait','--url','/a/details'],pageA)
+ const detail=await snap(pageA)
+ await command(['back'],pageA);await command(['wait','--url','/a'],pageA);const back=await snap(pageA)
+ await command(['forward'],pageA);await command(['wait','--url','/a/details'],pageA);const forward=await snap(pageA)
+ record('native-navigation',{detail:detail?.result,back:back?.result,forward:forward?.result})
+ await snapshot('04-browser-two-workspaces')
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));process.exitCode=1}
-finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}}
+finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}if(server)await new Promise(r=>server.close(r))}
