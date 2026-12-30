@@ -12,7 +12,6 @@ jobs:
       ORCA_BACKGROUND_LAUNCH: '1'
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       PROBE_VERSION: '1.4.327'
-      PROBE_ROOT: ${{ runner.temp }}/orca-desktop-release-proof
     steps:
       - uses: actions/checkout@v6
         with:
@@ -21,6 +20,9 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Select isolated runner directory
+        shell: bash
+        run: printf 'PROBE_ROOT=%s\n' "$RUNNER_TEMP/orca-desktop-release-proof" >> "$GITHUB_ENV"
       - name: Download and verify the official x64 Debian package
         shell: bash
         run: |
@@ -36,6 +38,7 @@ jobs:
           desktop="$(dpkg -L orca-ide | grep '/applications/.*\.desktop$' | head -1)"
           test -n "$desktop"
           app="$(python3 -c 'import configparser,shlex,sys;c=configparser.ConfigParser(interpolation=None);c.read(sys.argv[1]);print(shlex.split(c["Desktop Entry"]["Exec"])[0])' "$desktop")"
+          case "$app" in /*) ;; *) app="$(command -v "$app")";; esac
           test -x "$app"
           printf 'PROBE_APP=%s\n' "$app" >> "$GITHUB_ENV"
           npm install --prefix "$PROBE_ROOT/playwright" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
