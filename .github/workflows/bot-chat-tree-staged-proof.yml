@@ -1,0 +1,86 @@
+name: Verify large remote bot chat tree
+on:
+  push:
+    branches: [verify/bot-chat-tree-staged]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 746e4b5b635992faa487b0ca4ed8ad0b77e59114
+      HEAD_COMMIT: abafe35704159aaab59f17d09a718b30634bf6ab
+      PRODUCTION: src/main/runtime/environments/requests/desktop-staged-reply-policy.ts
+      REGRESSION: src/main/runtime/environments/requests/desktop-staged-reply-policy.test.ts
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: abafe35704159aaab59f17d09a718b30634bf6ab
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact commit scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_COMMIT"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^{tree})" = 0a7b36dfcdde3ab00d189f94c5e59bed620a6d13
+          test "$(git merge-base "$BASE" HEAD)" = "$BASE"
+          printf '%s\n' "$PRODUCTION" "$REGRESSION" | sort > "$RUNNER_TEMP/expected-files"
+          git diff --name-only "$BASE" HEAD | sort > "$RUNNER_TEMP/actual-files"
+          diff -u "$RUNNER_TEMP/expected-files" "$RUNNER_TEMP/actual-files"
+          git diff --check "$BASE" HEAD
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Verify regressions fail on original production code
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'git restore --source="$HEAD_COMMIT" -- "$PRODUCTION"' EXIT
+          git restore --source="$BASE" -- "$PRODUCTION"
+          test "$(git hash-object "$PRODUCTION")" = "$(git rev-parse "$BASE:$PRODUCTION")"
+          test "$(git hash-object "$REGRESSION")" = "$(git rev-parse "$HEAD_COMMIT:$REGRESSION")"
+          set +e
+          timeout 240s pnpm test "$REGRESSION" -t 'complete large automation' --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/bot-tree-before.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -eq 1
+          grep -F 'reads the complete large automation history' "$RUNNER_TEMP/bot-tree-before.log"
+          grep -F '2 failed' "$RUNNER_TEMP/bot-tree-before.log"
+          grep -F 'expected false to be true' "$RUNNER_TEMP/bot-tree-before.log"
+      - name: Run fixed owning transport policy suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- "$PRODUCTION" "$REGRESSION"
+          timeout 240s pnpm test "$REGRESSION" --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/bot-tree-after.log"
+      - name: Run official changed-check gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/bot-tree-changed-check.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bot-chat-tree-staged-proof
+          path: |
+            ${{ runner.temp }}/bot-tree-before.log
+            ${{ runner.temp }}/bot-tree-after.log
+            ${{ runner.temp }}/bot-tree-changed-check.log
+          retention-days: 3
+          if-no-files-found: ignore
