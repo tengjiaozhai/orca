@@ -1,0 +1,105 @@
+name: Verify terminal directory admission
+on:
+  push:
+    branches: [verify/terminal-literal-directory-admission-v2]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 746e4b5b635992faa487b0ca4ed8ad0b77e59114
+      REVIEWED: 24208c554bcd5a44bd7071fa04e59aac86b5e27b
+      HEAD_COMMIT: 6e95b019cca9cb3a08680f1efcfb91b3be9e6141
+      KEYS: src/main/ai-vault/structured-sessions/resume-command-cwd-keys.ts
+      SCOPE: src/main/ai-vault/structured-sessions/resume-command-scope.ts
+      DIRS: src/main/ai-vault/structured-sessions/resume-command-workspace-dirs.ts
+      REGRESSION: src/main/ai-vault/structured-sessions/structured-session-ownership.test.ts
+      STARTUP: src/shared/shell/launch/terminal-startup-cwd.ts
+      STARTUP_TEST: src/shared/shell/launch/terminal-startup-cwd.test.ts
+      PERF: src/main/ai-vault/structured-sessions/resume-command-scope.performance.test.ts
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 6e95b019cca9cb3a08680f1efcfb91b3be9e6141
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact source scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_COMMIT"
+          test "$(git rev-parse HEAD^)" = "$REVIEWED"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          test "$(git rev-parse HEAD^{tree})" = 729ce5f04d30173094651f825aaa6912720e69ba
+          test "$(git rev-parse "$REVIEWED^{tree}")" = 36a8efdfb170d55505f8a6b0556d6cc155ed0045
+          printf '%s\n' "$KEYS" "$SCOPE" "$DIRS" "$REGRESSION" | sort > "$RUNNER_TEMP/review-expected"
+          git diff --name-only "$REVIEWED" HEAD | sort > "$RUNNER_TEMP/review-actual"
+          diff -u "$RUNNER_TEMP/review-expected" "$RUNNER_TEMP/review-actual"
+          printf '%s\n' "$KEYS" "$SCOPE" "$DIRS" "$REGRESSION" "$STARTUP" "$STARTUP_TEST" | sort > "$RUNNER_TEMP/pr-expected"
+          git diff --name-only "$BASE" HEAD | sort > "$RUNNER_TEMP/pr-actual"
+          diff -u "$RUNNER_TEMP/pr-expected" "$RUNNER_TEMP/pr-actual"
+          git diff --check "$BASE" HEAD
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Verify regression against reviewed head
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'git restore --source="$HEAD_COMMIT" -- "$KEYS" "$SCOPE" "$DIRS"' EXIT
+          git restore --source="$REVIEWED" -- "$KEYS" "$SCOPE" "$DIRS"
+          for file in "$KEYS" "$SCOPE" "$DIRS"; do
+            test "$(git hash-object "$file")" = "$(git rev-parse "$REVIEWED:$file")"
+          done
+          test "$(git hash-object "$REGRESSION")" = "$(git rev-parse "$HEAD_COMMIT:$REGRESSION")"
+          set +e
+          timeout 240s pnpm test "$REGRESSION" -t 'checks the real startup cwd fallback' --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/terminal-admission-before.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -eq 1
+          grep -F 'checks the real startup cwd fallback' "$RUNNER_TEMP/terminal-admission-before.log"
+          grep -F '1 failed' "$RUNNER_TEMP/terminal-admission-before.log"
+          grep -F 'promise resolved "undefined" instead of rejecting' "$RUNNER_TEMP/terminal-admission-before.log"
+      - name: Run fixed ownership and startup suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          timeout 240s pnpm test "$REGRESSION" "$STARTUP_TEST" --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/terminal-admission-after.log"
+          grep -F '12 passed (12)' "$RUNNER_TEMP/terminal-admission-after.log"
+      - name: Run ownership performance contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 180s node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.performance.config.ts "$PERF" --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/terminal-admission-perf.log"
+          grep -F '4 passed (4)' "$RUNNER_TEMP/terminal-admission-perf.log"
+      - name: Run official changed-check gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/terminal-admission-changed-check.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: terminal-directory-admission-proof
+          path: |
+            ${{ runner.temp }}/terminal-admission-before.log
+            ${{ runner.temp }}/terminal-admission-after.log
+            ${{ runner.temp }}/terminal-admission-perf.log
+            ${{ runner.temp }}/terminal-admission-changed-check.log
+          retention-days: 3
+          if-no-files-found: ignore
