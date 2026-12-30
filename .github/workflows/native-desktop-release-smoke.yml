@@ -1,7 +1,7 @@
-name: Smoke-test official Orca desktop release in isolated Linux CI
+name: Verify native Orca terminal shell lifecycle on isolated Linux CI
 on:
   push:
-    branches: [verify/native-desktop-release-smoke-20261231]
+    branches: [verify/native-terminal-lifecycle-20261231]
 permissions:
   contents: read
 jobs:
@@ -50,7 +50,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: native-desktop-release-smoke
+          name: native-terminal-lifecycle
           path: ${{ runner.temp }}/orca-desktop-release-proof/artifacts/
           retention-days: 7
           if-no-files-found: error
