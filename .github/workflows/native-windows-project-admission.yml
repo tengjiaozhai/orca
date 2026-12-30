@@ -27,7 +27,7 @@ jobs:
           $hash=(Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant(); if($hash -ne '00d3ccb67bc08b0945dc13c035ceaf2070c73e346dcdddff1a3d86acaa1e60bf'){throw 'Official installer digest mismatch'}
           $hash | Set-Content -LiteralPath (Join-Path $root 'artifacts\release-checksum.txt')
           $p=Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru; if($p.ExitCode -ne 0){throw 'Installer failed'}
-          $candidates=@((Join-Path $env:LOCALAPPDATA 'Programs\Orca\Orca.exe'),(Join-Path $env:ProgramFiles 'Orca\Orca.exe')) | Where-Object {Test-Path -LiteralPath $_}
+          $candidates=@(@((Join-Path $env:LOCALAPPDATA 'Programs\Orca\Orca.exe'),(Join-Path $env:ProgramFiles 'Orca\Orca.exe')) | Where-Object {Test-Path -LiteralPath $_})
           if(@($candidates).Count -ne 1){throw 'No unique official installed Orca.exe; stop'}; $app=$candidates[0]
           $cli=Join-Path (Split-Path $app) 'resources\bin\orca.exe'; if(!(Test-Path -LiteralPath $cli)){throw 'No official bundled CLI'}
           $version=(Get-Item -LiteralPath $app).VersionInfo.ProductVersion; if($version -notmatch '^1\.4\.328'){throw "Unexpected version $version"}
