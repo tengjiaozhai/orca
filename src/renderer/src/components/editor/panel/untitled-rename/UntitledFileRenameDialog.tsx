@@ -2,6 +2,7 @@ import React, { useCallback, useId, useRef, useState } from 'react'
 import { FolderOpen } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   Dialog,
   DialogContent,
@@ -150,6 +151,27 @@ export function UntitledFileRenameDialog({
     onConfirm(relativePath)
   }, [name, dir, extension, worktreePath, onConfirm])
 
+  const folderBrowseLabel = disableBrowse
+    ? t(
+        'auto.components.editor.UntitledFileRenameDialog.5e7f0d8a80',
+        'Folder picker unavailable for remote files'
+      )
+    : t('auto.components.editor.UntitledFileRenameDialog.725868c75d', 'Browse folders')
+  const folderBrowseButton = (
+    <Button
+      type="button"
+      variant="outline"
+      size="icon"
+      className="h-8 w-8 shrink-0"
+      disabled={disableBrowse}
+      onClick={disableBrowse ? undefined : () => void handleBrowse()}
+      aria-label={folderBrowseLabel}
+      title={disableBrowse ? undefined : folderBrowseLabel}
+    >
+      <FolderOpen className="size-3.5" />
+    </Button>
+  )
+
   return (
     <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
       <DialogContent
@@ -236,27 +258,18 @@ export function UntitledFileRenameDialog({
                 }}
                 className="h-8 text-xs"
               />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className="h-8 w-8 shrink-0"
-                disabled={disableBrowse}
-                onClick={() => void handleBrowse()}
-                title={
-                  disableBrowse
-                    ? t(
-                        'auto.components.editor.UntitledFileRenameDialog.5e7f0d8a80',
-                        'Folder picker unavailable for remote files'
-                      )
-                    : t(
-                        'auto.components.editor.UntitledFileRenameDialog.725868c75d',
-                        'Browse folders'
-                      )
-                }
-              >
-                <FolderOpen className="size-3.5" />
-              </Button>
+              {disableBrowse ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex shrink-0">{folderBrowseButton}</span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" sideOffset={4}>
+                    {folderBrowseLabel}
+                  </TooltipContent>
+                </Tooltip>
+              ) : (
+                folderBrowseButton
+              )}
             </div>
           </div>
         </div>
