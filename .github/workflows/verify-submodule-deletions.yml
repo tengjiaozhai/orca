@@ -1,0 +1,123 @@
+name: Verify moved submodule local deletions (actual Git and renderer)
+on:
+  push:
+    branches: [verify/moved-submodule-local-deletions-20261231]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: b26249c9f4f3aa94aeae12faaa76cc0f26bc38ab
+      PRODUCTION: 37b6ed5dacbe19496ef6beb3f6fa6ae15fce8fed
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 12
+          persist-credentials: false
+      - name: Isolate temporary proof and exact source-only commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "$PRODUCTION^")" = "$BASE"
+          proof="$RUNNER_TEMP/submodule-deletions-proof"
+          mkdir -p "$proof"
+          cp .github/verification/submodule-deletions-proof/* "$proof/"
+          git checkout --detach "$PRODUCTION"
+          git diff --check "$BASE" HEAD
+          git rev-parse HEAD^{tree} > "$proof/production-tree"
+          git diff --name-only "$BASE" HEAD > "$proof/files"
+          ! grep -E '^\.github/(verification|workflows)/' "$proof/files"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Set up browser for focused renderer proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null; then
+            echo "ORCA_FIXTURES_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          elif command -v chromium >/dev/null; then
+            echo "ORCA_FIXTURES_BROWSER=$(command -v chromium)" >> "$GITHUB_ENV"
+          else
+            node node_modules/playwright-core/cli.js install chromium
+          fi
+      - name: Actual Git parent and child repositories before and after
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/submodule-deletions-proof"
+          script=".orca-submodule-deletions-proof.ts"
+          cp "$proof/replay.ts" "$script"
+          trap 'rm -f "$script"' EXIT
+          git checkout --detach "$BASE"
+          TSX_TSCONFIG_PATH=tsconfig.json timeout 90s node --import tsx "$script" "$proof" before | tee "$proof/before.log"
+          git checkout --detach "$PRODUCTION"
+          TSX_TSCONFIG_PATH=tsconfig.json timeout 90s node --import tsx "$script" "$proof" after | tee "$proof/after.log"
+          rm -f "$script"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Official changed-source preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCTION"
+          test "$(git rev-parse HEAD^{tree})" = "$(cat "$RUNNER_TEMP/submodule-deletions-proof/production-tree")"
+          git diff --exit-code
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/submodule-deletions-proof/changed-check.log"
+      - name: Render actual source control rows from real Git outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/submodule-deletions-proof"
+          component="src/renderer/src/components/right-sidebar/source-control/listing"
+          fixture="$component/SubmoduleDeletionProof.fixture.tsx"
+          data="$component/SubmoduleDeletionProof.data.json"
+          test ! -e "$fixture" && test ! -e "$data"
+          cp "$proof/fixture.tsx" "$fixture"
+          python3 - "$proof" "$data" <<'PY'
+          import json,sys,pathlib
+          p=pathlib.Path(sys.argv[1])
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({state:json.loads((p/(state+'.json')).read_text()) for state in ('before','after')}))
+          PY
+          trap 'rm -f "$fixture" "$data"' EXIT
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$proof/node_modules"
+          timeout 420s node_modules/.bin/vite --config config/vite.fixtures.config.ts --host 127.0.0.1 --port 48729 --strictPort > "$proof/vite.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; rm -f "$fixture" "$data"' EXIT
+          for i in $(seq 1 120); do
+            curl -fs http://127.0.0.1:48729/fixtures.html >/dev/null && break
+            if ! kill -0 "$server" 2>/dev/null; then cat "$proof/vite.log"; exit 1; fi
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:48729/fixtures.html >/dev/null
+          (cd "$proof" && timeout 320s xvfb-run -a -s '-screen 0 1440x900x24' node screenshot.mjs "$proof/screenshots") | tee "$proof/fixture.log"
+          kill "$server" 2>/dev/null || true
+          wait "$server" 2>/dev/null || true
+          test "$(find "$proof/screenshots" -type f -name '*.png' | wc -l)" -eq 4
+          rm -f "$fixture" "$data"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: moved-submodule-local-deletions-real-git-and-rows
+          path: |
+            ${{ runner.temp }}/submodule-deletions-proof/screenshots/**/*.png
+            ${{ runner.temp }}/submodule-deletions-proof/*.log
+            ${{ runner.temp }}/submodule-deletions-proof/before.json
+            ${{ runner.temp }}/submodule-deletions-proof/after.json
+            ${{ runner.temp }}/submodule-deletions-proof/render-proof.json
+          retention-days: 7
+          if-no-files-found: error
