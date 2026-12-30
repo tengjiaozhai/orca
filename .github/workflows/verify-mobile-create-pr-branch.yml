@@ -1,0 +1,86 @@
+name: Verify mobile Create PR branch after AI generation
+on:
+  push:
+    branches: [verify/mobile-create-pr-branch]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 746e4b5b635992faa487b0ca4ed8ad0b77e59114
+      HEAD_COMMIT: b3db8ed1346731c9924c8e8ae779995c6e9dde94
+      PRODUCTION: mobile/src/source-control/review/creation/mobile-hosted-review-create-intent.ts
+      REGRESSION: mobile/src/source-control/review/creation/mobile-hosted-review-create-intent.test.ts
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: b3db8ed1346731c9924c8e8ae779995c6e9dde94
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact production scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_COMMIT"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^{tree})" = c5d0264858a9fb5b36d3d827b1aca100cde5e5a7
+          printf '%s\n' "$PRODUCTION" "$REGRESSION" | sort > "$RUNNER_TEMP/expected-files"
+          git diff --name-only "$BASE" HEAD | sort > "$RUNNER_TEMP/actual-files"
+          diff -u "$RUNNER_TEMP/expected-files" "$RUNNER_TEMP/actual-files"
+          git diff --check "$BASE" HEAD
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Verify both regressions fail on original production code
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'git restore --source="$HEAD_COMMIT" -- "$PRODUCTION"' EXIT
+          git restore --source="$BASE" -- "$PRODUCTION"
+          test "$(git hash-object "$PRODUCTION")" = "$(git rev-parse "$BASE:$PRODUCTION")"
+          test "$(git hash-object "$REGRESSION")" = "$(git rev-parse "$HEAD_COMMIT:$REGRESSION")"
+          set +e
+          (cd mobile && timeout 120s pnpm test "${REGRESSION#mobile/}" -t 'Create PR while generating a commit message' --maxWorkers=2) 2>&1 | tee "$RUNNER_TEMP/mobile-create-pr-before.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -eq 1
+          grep -F 'desktop switches branches' "$RUNNER_TEMP/mobile-create-pr-before.log"
+          grep -F 'host cannot refresh the branch' "$RUNNER_TEMP/mobile-create-pr-before.log"
+          grep -F '2 failed' "$RUNNER_TEMP/mobile-create-pr-before.log"
+      - name: Run the fixed owning Create PR intent tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- "$PRODUCTION" "$REGRESSION"
+          (cd mobile && timeout 120s pnpm test "${REGRESSION#mobile/}" --maxWorkers=2) 2>&1 | tee "$RUNNER_TEMP/mobile-create-pr-after.log"
+          grep -F '4 passed' "$RUNNER_TEMP/mobile-create-pr-after.log"
+      - name: Run official changed-check gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/mobile-create-pr-changed-check.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mobile-create-pr-branch-proof
+          path: |
+            ${{ runner.temp }}/mobile-create-pr-before.log
+            ${{ runner.temp }}/mobile-create-pr-after.log
+            ${{ runner.temp }}/mobile-create-pr-changed-check.log
+          retention-days: 3
+          if-no-files-found: ignore
