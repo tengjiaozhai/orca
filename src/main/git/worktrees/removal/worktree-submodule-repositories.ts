@@ -109,7 +109,98 @@ export async function hasUnpushedLocalCommits(
     ],
     { ...repositoryExecution, stdin: reflogCommits }
   )
-  return stdout.trim() !== ''
+  if (!stdout.trim()) {
+    return false
+  }
+  return hasUnpushedWorkBeyondCleanCheckpoints(gitDirArgs, repositoryExecution, reflogCommits)
+}
+
+const CHECKPOINT_REFS = 'refs/orca/checkpoints/'
+const FULL_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+
+async function hasUnpushedWorkBeyondCleanCheckpoints(
+  gitDirArgs: string[],
+  execution: GitExecOptions,
+  reflogCommits: string
+): Promise<boolean> {
+  const rawGitDir = ['--no-replace-objects', ...gitDirArgs]
+  const readCheckpoints = () =>
+    gitExecFileAsync(
+      [
+        ...rawGitDir,
+        'for-each-ref',
+        '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(parent)%00%(tree)%00%(subject)',
+        CHECKPOINT_REFS
+      ],
+      execution
+    ).then(({ stdout }) => stdout)
+  const snapshot = await readCheckpoints()
+  const checkpoints: { oid: string; parent?: string; tree: string }[] = []
+  for (const line of snapshot.split('\n').filter(Boolean)) {
+    const [ref, oid, type, parent, tree, subject] = line.split('\0')
+    if (!ref?.startsWith(CHECKPOINT_REFS) || !FULL_OID.test(oid) || type !== 'commit') {
+      return true
+    }
+    checkpoints.push({
+      oid,
+      // Only an Orca checkpoint with one parent can be replaced by that parent in the walk.
+      parent:
+        subject === `orca checkpoint ref=${ref}` && FULL_OID.test(parent) ? parent : undefined,
+      tree
+    })
+  }
+  const parents = [...new Set(checkpoints.flatMap((entry) => (entry.parent ? [entry.parent] : [])))]
+  if (!parents.length) {
+    return true
+  }
+  const { stdout: parentTrees } = await gitExecFileAsync(
+    [
+      ...rawGitDir,
+      'log',
+      '--no-walk=unsorted',
+      '--no-show-signature',
+      '--no-notes',
+      '--format=%H%x00%T',
+      '--stdin'
+    ],
+    { ...execution, stdin: `${parents.join('\n')}\n` }
+  )
+  const treeByParent = new Map(
+    parentTrees
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const [oid, tree] = line.split('\0')
+        return [oid, tree] as const
+      })
+  )
+  const checkpointRoots = checkpoints.map(({ oid, parent, tree }) =>
+    parent && FULL_OID.test(tree) && treeByParent.get(parent) === tree ? parent : oid
+  )
+  if (checkpointRoots.every((root, index) => root === checkpoints[index].oid)) {
+    return true
+  }
+  // Replace only verified redundant checkpoint roots; all other refs and reflogs still count.
+  // rev-list stops reading stdin at a blank line, so do not append roots after an extra newline.
+  const { stdout } = await gitExecFileAsync(
+    [
+      ...rawGitDir,
+      'rev-list',
+      '--stdin',
+      '--max-count=1',
+      '--exclude=refs/tags/*',
+      `--exclude=${CHECKPOINT_REFS}*`,
+      '--all',
+      '--not',
+      '--remotes'
+    ],
+    {
+      ...execution,
+      stdin: `${[reflogCommits.trim(), ...checkpointRoots].filter(Boolean).join('\n')}\n`
+    }
+  )
+  // A ref created or retargeted during the proof must not be waived using the old snapshot.
+  return Boolean(stdout.trim()) || (await readCheckpoints()) !== snapshot
 }
 
 /** The checkout's checked-out gitlinks and their repositories; the marker reads run together. */

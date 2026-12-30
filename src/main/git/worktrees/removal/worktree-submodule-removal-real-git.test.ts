@@ -12,6 +12,7 @@ import { prepareRegisteredLocalWorktreeRemoval } from '../../../workspaces/remov
 import { listWorktreesStrict } from '../catalog/worktree-listing'
 import { assertWorktreeCleanForRemoval } from './worktree-removal-preflight'
 import { removeWorktree } from './worktree-removal'
+import { captureGitCheckpoint } from '../../../native-chat/checkpoints/git/git-checkpoint-capture'
 
 installRealWorkerThreadChildProcesses()
 
@@ -194,6 +195,68 @@ describe.skipIf(process.platform === 'win32')(
   { timeout: 60_000 },
   () => {
     it('removes a clean checkout whose submodule history is all pushed', async () => {
+      await expectRemoved()
+    })
+
+    it('removes clean initialized submodules after Orca captures a checkpoint', async () => {
+      const ref = 'refs/orca/checkpoints/example/turn-clean'
+      await captureGitCheckpoint({ cwd: worktree }, ref)
+      expect(git(['rev-parse', `${ref}^{tree}`], lib)).toBe(git(['rev-parse', 'HEAD^{tree}'], lib))
+      expect(git(['rev-parse', `${ref}^{tree}`], nested)).toBe(
+        git(['rev-parse', 'HEAD^{tree}'], nested)
+      )
+      await expectRemoved()
+    })
+
+    it('keeps a dirty checkpoint after the edit is reverted, but waives a clean checkpoint', async () => {
+      const dirty = 'refs/orca/checkpoints/example/turn-dirty'
+      const clean = 'refs/orca/checkpoints/example/turn-clean'
+      const modules = join(lib, '.gitmodules')
+      const original = await readFile(modules, 'utf8')
+      await writeFile(modules, `${original}# uniquely saved content\n`)
+      await captureGitCheckpoint({ cwd: worktree }, dirty)
+      git(['restore', '.gitmodules'], lib)
+      await captureGitCheckpoint({ cwd: worktree }, clean)
+      expect(git(['status', '--porcelain'], worktree)).toBe('')
+      await expect(assertWorktreeCleanForRemoval(worktree)).rejects.toThrow(
+        SUBMODULE_REMOVAL_REFUSAL
+      )
+      await expect(removeWorktree(repo, worktree, false)).rejects.toThrow(
+        'working trees containing submodules cannot be moved or removed'
+      )
+      expect(git(['show', `${dirty}:.gitmodules`], lib)).toContain('# uniquely saved content')
+      git(['update-ref', '-d', dirty], lib)
+      await expectRemoved()
+    })
+
+    it('keeps a same-tree checkpoint whose parent is unpushed until that parent is published', async () => {
+      const commit = commitInLibAndRecordInParent()
+      const ref = 'refs/orca/checkpoints/example/turn-unpushed'
+      await captureGitCheckpoint({ cwd: worktree }, ref)
+      expect(git(['rev-parse', `${ref}^`], lib)).toBe(commit)
+      await expect(assertWorktreeCleanForRemoval(worktree)).rejects.toThrow(
+        SUBMODULE_REMOVAL_REFUSAL
+      )
+      await expect(removeWorktree(repo, worktree, false)).rejects.toThrow(
+        'working trees containing submodules cannot be moved or removed'
+      )
+      expect(git(['cat-file', '-t', commit], lib)).toBe('commit')
+      git(['push', '-q', 'origin', 'HEAD:refs/heads/published'], lib)
+      await expectRemoved()
+    })
+
+    it('keeps a clean checkpoint referenced by an ordinary local branch', async () => {
+      const ref = 'refs/orca/checkpoints/example/turn-saved'
+      await captureGitCheckpoint({ cwd: worktree }, ref)
+      git(['branch', 'saved-checkpoint', ref], lib)
+      await expect(assertWorktreeCleanForRemoval(worktree)).rejects.toThrow(
+        SUBMODULE_REMOVAL_REFUSAL
+      )
+      await expect(removeWorktree(repo, worktree, false)).rejects.toThrow(
+        'working trees containing submodules cannot be moved or removed'
+      )
+      expect(git(['rev-parse', 'saved-checkpoint'], lib)).toBe(git(['rev-parse', ref], lib))
+      git(['branch', '-D', 'saved-checkpoint'], lib)
       await expectRemoved()
     })
 
