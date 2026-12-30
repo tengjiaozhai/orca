@@ -1,0 +1,130 @@
+name: Isolated Claude 2.1.358 auto-compaction failure verification
+
+# Verification-only commit: first parent must be the clean production candidate.
+on:
+  push:
+    branches: [verify/claude-auto-compaction-result]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      CI: 'true'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+
+      - name: Resolve exact commits and remove verification-only files
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/claude-auto-compaction-evidence"
+          mkdir -p "$evidence"
+          candidate="$(git rev-parse HEAD^)"
+          base=9027b95756e065818b9c0c1b2dd3e8d4a88ab2c4
+          test "$(git rev-parse "$candidate~2")" = "$base"
+          actual="$(git diff --name-only "$base" "$candidate" | sort)"
+          expected="$(printf '%s\n' src/main/claude/structured/journal/claude-assistant-failures.ts src/main/claude/structured/journal/claude-context-full.test.ts src/main/claude/structured/journal/claude-journal-compactions.ts src/main/claude/structured/journal/claude-result-journaling.ts src/shared/agent-session/failures/provider-context-full.ts | sort)"
+          test "$actual" = "$expected"
+          printf 'BASE_SHA=%s\nCANDIDATE_SHA=%s\nEVIDENCE=%s\n' "$base" "$candidate" "$evidence" >> "$GITHUB_ENV"
+          printf 'baseline=%s\ncandidate=%s\nverification=%s\n' "$base" "$candidate" "$(git rev-parse HEAD)" | tee "$evidence/commits.txt"
+          git diff "$base" "$candidate" > "$evidence/candidate.patch"
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+          test ! -e .github/workflows/verify-claude-auto-compaction-result.yml
+
+      - name: Install pinned toolchain and repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          native-runtime: node
+          persist-native-cache: 'false'
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+
+      - name: Install mobile workspace dependencies for shared-code checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 6m pnpm -C mobile install --frozen-lockfile --ignore-scripts
+          git diff --exit-code -- package.json pnpm-lock.yaml mobile/package.json mobile/pnpm-lock.yaml
+          test -z "$(git status --porcelain)"
+
+      - name: Reproduce new regression failure against baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASE_SHA"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          test -z "$(git status --porcelain)"
+          testfile=src/main/claude/structured/journal/claude-context-full.test.ts
+          git show "$CANDIDATE_SHA:$testfile" > "$testfile"
+          set +e
+          timeout 2m node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$testfile" --maxWorkers=2 2>&1 | tee "$EVIDENCE/baseline-test.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -F '1 failed' "$EVIDENCE/baseline-test.log"
+          grep -F 'Prompt is too long · automatic compaction failed: exhausted' "$EVIDENCE/baseline-test.log"
+          git restore -- "$testfile"
+          test -z "$(git status --porcelain)"
+          git checkout --detach "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+
+      - name: Verify owning unit suites on candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 3m pnpm test src/main/claude/structured/journal/claude-context-full.test.ts src/main/claude/structured/journal/claude-steer-handoff.test.ts src/main/bots/turns/bot-resume-context-wiring.test.ts --maxWorkers=2 2>&1 | tee "$EVIDENCE/after-test.log"
+          grep -F '21 passed' "$EVIDENCE/after-test.log"
+          test -z "$(git status --porcelain)"
+
+      - name: Official changed-code preflight on clean candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          timeout 25m pnpm check:changed --base="$BASE_SHA" --force --maxWorkers=2 2>&1 | tee "$EVIDENCE/check-changed.log"
+          test -z "$(git status --porcelain)"
+
+      - name: Summarize observed before and after results
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## Claude 2.1.358 failed automatic-compaction verification (follow-up)'
+            echo '### baseline test (expected red)'
+            echo '<pre>'
+            tail -n 60 "$EVIDENCE/baseline-test.log" 2>/dev/null || true
+            echo '</pre>'
+            echo '### candidate unit suites (expected green)'
+            echo '<pre>'
+            tail -n 40 "$EVIDENCE/after-test.log" 2>/dev/null || true
+            echo '</pre>'
+            echo '### check:changed summary'
+            echo '<pre>'
+            tail -n 50 "$EVIDENCE/check-changed.log" 2>/dev/null || true
+            echo '</pre>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: claude-auto-compaction-verification-evidence
+          path: ${{ runner.temp }}/claude-auto-compaction-evidence
+          if-no-files-found: warn
+          retention-days: 7
