@@ -1,0 +1,78 @@
+name: Verify Git LFS PDF concurrent budget cache key
+on:
+  push:
+    branches: [verify/96181-pdf-budget-20261231]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: d86500bf22783fb009f8ede88b921bbce64e321f
+      OLD: d1c277e8a40f2ab02072bf524f60546049866bd0
+      PRODUCTION: b680c0fc3712b4088bb4d49e14160f565b0233f4
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 12
+          persist-credentials: false
+      - name: Isolate proof and source commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "$PRODUCTION^")" = "$OLD"
+          test "$(git rev-parse "$OLD^")" = "$BASE"
+          proof="$RUNNER_TEMP/lfs-budget-proof"
+          mkdir -p "$proof"
+          cp .github/verification/lfs-budget-proof/* "$proof/"
+          git checkout --detach "$PRODUCTION"
+          git diff --check "$BASE" HEAD
+          git rev-parse HEAD^{tree} > "$proof/production-tree"
+          git diff --name-only "$BASE" HEAD > "$proof/files"
+          ! grep -E '^\.github/(verification|workflows)/' "$proof/files"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Actual Git LFS simultaneous desktop and paired transport before and after
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/lfs-budget-proof"
+          python3 "$proof/create_repo.py" "$proof/repo" | tee "$proof/repo.log"
+          script=".orca-lfs-budget-proof.ts"
+          cp "$proof/entry.ts" "$script"
+          trap 'rm -f "$script"' EXIT
+          git checkout --detach "$OLD"
+          FIXED=0 node --import tsx "$script" "$proof/repo" | tee "$proof/before.log"
+          git checkout --detach "$PRODUCTION"
+          FIXED=1 node --import tsx "$script" "$proof/repo" | tee "$proof/after.log"
+          rm -f "$script"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Official changed-source preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCTION"
+          test "$(git rev-parse HEAD^{tree})" = "$(cat "$RUNNER_TEMP/lfs-budget-proof/production-tree")"
+          git diff --exit-code
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/lfs-budget-proof/changed-check.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lfs-pdf-concurrent-budget-before-after
+          path: ${{ runner.temp }}/lfs-budget-proof/*.log
+          retention-days: 7
+          if-no-files-found: error
