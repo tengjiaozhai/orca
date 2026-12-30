@@ -1,0 +1,98 @@
+name: Verify short Git conflict markers (isolated)
+on:
+  push:
+    branches: [verify/short-conflict-markers-v2]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      CI: 'true'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      BASE: '495383e44318fff767134a5fc2745dc2cfa76285'
+      FIX: 'src/main/git/source-control/mutations/leftover-conflict-markers.ts'
+      TEST: 'src/main/git/source-control/mutations/resolve-conflict-real-git.test.ts'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Isolate exact production-only source parent
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/short-conflict-markers-evidence"
+          mkdir -p "$evidence"
+          candidate="$(git rev-parse HEAD^)"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          test "$(git diff --name-only "$BASE" "$candidate" | sort)" = "$(printf '%s\n' "$FIX" "$TEST" | sort)"
+          test "$(git rev-parse "$BASE:$FIX")" = 076d660d3be772007ed84f3fb33aa59ed11e784f
+          test "$(git rev-parse "$candidate:$FIX")" = 3129b0db5bfc325a93ce6a031b89fd69e0218ebb
+          test "$(git rev-parse "$candidate:$TEST")" = 5a427e562474a0c8c295c17532739f99bbad564d
+          git diff --check "$BASE" "$candidate"
+          printf 'CANDIDATE=%s\nEVIDENCE=%s\n' "$candidate" "$evidence" >> "$GITHUB_ENV"
+          printf 'baseline=%s\ncandidate=%s\nverification=%s\n' "$BASE" "$candidate" "$(git rev-parse HEAD)" | tee "$evidence/commits.txt"
+          git diff "$BASE" "$candidate" > "$evidence/candidate.patch"
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+      - name: Install mobile workspace dependencies for shared gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 6m pnpm -C mobile install --frozen-lockfile --ignore-scripts
+          test -z "$(git status --porcelain)"
+      - name: Reproduce both actual short-marker failures against base
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASE"
+          test -z "$(git status --porcelain)"
+          git show "$CANDIDATE:$TEST" > "$TEST"
+          set +e
+          timeout 2m node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$TEST" -t 'short conflict-marker-size|UTF-16 script with 3-character markers' --maxWorkers=2 2>&1 | tee "$EVIDENCE/baseline-test.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -F "refuses to stage unresolved markers with a short conflict-marker-size attribute" "$EVIDENCE/baseline-test.log"
+          grep -F "keeps an unresolved UTF-16 script with 3-character markers out of the index" "$EVIDENCE/baseline-test.log"
+          grep -E 'Tests.*2 failed.*9 skipped.*\(11\)' "$EVIDENCE/baseline-test.log"
+          test "$(grep -Fc 'promise resolved "undefined" instead of rejecting' "$EVIDENCE/baseline-test.log")" -ge 2
+          git restore "$TEST"
+          test -z "$(git status --porcelain)"
+          git checkout --detach "$CANDIDATE"
+      - name: Verify fixed real Git conflict handling and controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          timeout 2m node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$TEST" --maxWorkers=2 2>&1 | tee "$EVIDENCE/fixed-test.log"
+          grep -F '11 passed' "$EVIDENCE/fixed-test.log"
+      - name: Official changed-code gate on exact source-only candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -z "$(git status --porcelain)"
+          timeout 32m pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$EVIDENCE/check-changed.log"
+          test -z "$(git status --porcelain)"
+      - name: Upload exact real-Git test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: short-conflict-markers-evidence
+          path: ${{ runner.temp }}/short-conflict-markers-evidence
+          retention-days: 3
