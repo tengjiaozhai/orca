@@ -36524,6 +36524,8 @@
     "showAllBranches": "Show all branches",
     "actionDirty": "Commit or stash your changes, then try again.",
     "actionFailed": "Git did not create a commit. Check the checkout and try again.",
+    "ignoredFileWouldBeOverwritten": "Cannot {{operation}}: ignored local file \"{{path}}\" would be overwritten. Move it somewhere safe and try again.",
+    "commitPathsUnavailable": "Could not safely inspect the paths this commit would change. The Git action was not started.",
     "operationInProgress": "Finish or abort the {{operation}} in progress before trying again.",
     "checkoutBranch": "Check out branch",
     "createBranch": "Create branch here",

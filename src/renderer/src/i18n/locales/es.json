@@ -32725,6 +32725,8 @@
     "showAllBranches": "Mostrar todas las ramas",
     "actionDirty": "Haz commit de tus cambios o guárdalos en el stash y vuelve a intentarlo.",
     "actionFailed": "Git no creó un commit. Revisa la copia de trabajo y vuelve a intentarlo.",
+    "ignoredFileWouldBeOverwritten": "No se puede realizar {{operation}}: se sobrescribiría el archivo local ignorado «{{path}}». Muévelo a un lugar seguro e inténtalo de nuevo.",
+    "commitPathsUnavailable": "No se pudieron inspeccionar de forma segura las rutas que cambiaría este commit. No se inició la acción de Git.",
     "operationInProgress": "Finaliza o aborta la operación {{operation}} en curso antes de volver a intentarlo.",
     "checkoutBranch": "Cambiar a la rama",
     "createBranch": "Crear rama aquí",

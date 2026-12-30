@@ -36510,6 +36510,8 @@
     "showAllBranches": "顯示所有分支",
     "actionDirty": "請先提交或貯存變更，然後再試一次。",
     "actionFailed": "Git 未建立提交。請檢查工作目錄，然後再試一次。",
+    "ignoredFileWouldBeOverwritten": "無法執行{{operation}}：將覆寫已忽略的本機檔案「{{path}}」。請將檔案移到安全位置，然後重試。",
+    "commitPathsUnavailable": "無法安全檢查此提交將變更的路徑。Git 操作未啟動。",
     "operationInProgress": "請先完成或中止進行中的 {{operation}}，然後再試一次。",
     "checkoutBranch": "切換分支",
     "createBranch": "在此建立分支",

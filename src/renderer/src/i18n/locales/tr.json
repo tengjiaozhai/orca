@@ -36419,6 +36419,8 @@
     "showAllBranches": "Tüm dalları göster",
     "actionDirty": "Değişikliklerinizi commit edin veya stash’e alın, ardından yeniden deneyin.",
     "actionFailed": "Git bir commit oluşturmadı. Çalışma kopyasını kontrol edip yeniden deneyin.",
+    "ignoredFileWouldBeOverwritten": "{{operation}} yapılamıyor: yok sayılan yerel \"{{path}}\" dosyasının üzerine yazılacak. Dosyayı güvenli bir yere taşıyıp tekrar deneyin.",
+    "commitPathsUnavailable": "Bu commit’in değiştireceği yollar güvenli biçimde incelenemedi. Git işlemi başlatılmadı.",
     "operationInProgress": "Yeniden denemeden önce devam eden {{operation}} işlemini tamamlayın veya iptal edin.",
     "checkoutBranch": "Dalı kullan",
     "createBranch": "Burada dal oluştur",

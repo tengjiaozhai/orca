@@ -32153,6 +32153,8 @@
     "showAllBranches": "すべてのブランチを表示",
     "actionDirty": "変更をコミットするかスタッシュしてから、もう一度お試しください。",
     "actionFailed": "Git はコミットを作成しませんでした。作業ツリーを確認して、もう一度お試しください。",
+    "ignoredFileWouldBeOverwritten": "{{operation}} を実行できません。無視対象のローカルファイル「{{path}}」が上書きされます。安全な場所に移動してから再試行してください。",
+    "commitPathsUnavailable": "このコミットが変更するパスを安全に確認できませんでした。Git 操作は開始されていません。",
     "operationInProgress": "進行中の {{operation}} を完了するか中止してから、もう一度お試しください。",
     "checkoutBranch": "ブランチをチェックアウト",
     "createBranch": "ここにブランチを作成",

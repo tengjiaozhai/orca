@@ -221,4 +221,84 @@ describe('applyCommit protects ignored local files', () => {
     expect(await readFile(join(repoPath, 'config.env'), 'utf8')).toBe('local only\n')
     expect(await readOperationInProgress(repoPath)).toBeNull()
   })
+  it.skipIf(process.platform !== 'linux')(
+    'refuses a commit containing a non-UTF-8 path before overwriting it',
+    async () => {
+      await commitFile('README.md', 'project\n', 'initial')
+      const branch = await git(['branch', '--show-current'])
+      await git(['checkout', '-qb', 'side'])
+      const rawPath = Buffer.concat([
+        Buffer.from(`${repoPath}/legacy-`),
+        Buffer.from([0xe9]),
+        Buffer.from('.env')
+      ])
+      await writeFile(rawPath, 'incoming\n')
+      await git(['add', '-A'])
+      await git(['commit', '-qm', 'add legacy config'])
+      const target = await git(['rev-parse', 'HEAD'])
+      await git(['checkout', '-q', branch])
+      await writeFile(join(repoPath, '.git', 'info', 'exclude'), '*.env\n')
+      await writeFile(rawPath, 'local only\n')
+      const before = await git(['rev-parse', 'HEAD'])
+      expect(await git(['status', '--porcelain'])).toBe('')
+
+      await expect(applyCommit(repoPath, 'cherry-pick', target)).rejects.toThrow(
+        'Could not inspect the paths'
+      )
+      expect(await readFile(rawPath, 'utf8')).toBe('local only\n')
+      expect(await git(['rev-parse', 'HEAD'])).toBe(before)
+    }
+  )
+
+  it('refuses an ignored file with a case-only alias on a native case-insensitive checkout', async (context) => {
+    if (
+      (await git(['config', '--type=bool', '--default=false', '--get', 'core.ignorecase'])) !==
+      'true'
+    ) {
+      context.skip()
+      return
+    }
+    await commitFile('README.md', 'project\n', 'initial')
+    const branch = await git(['branch', '--show-current'])
+    await git(['checkout', '-qb', 'side'])
+    const target = await commitFile('config.env', 'incoming\n', 'add config')
+    await git(['checkout', '-q', branch])
+    await writeFile(join(repoPath, '.git', 'info', 'exclude'), 'CONFIG.ENV\n')
+    await writeFile(join(repoPath, 'CONFIG.ENV'), 'local only\n')
+    const alias = await readFile(join(repoPath, 'config.env'), 'utf8').catch(() => null)
+    if (alias !== 'local only\n') {
+      context.skip()
+      return
+    }
+    const before = await git(['rev-parse', 'HEAD'])
+    expect(await git(['status', '--porcelain'])).toBe('')
+    expect(await applyCommit(repoPath, 'cherry-pick', target)).toMatchObject({
+      outcome: 'refused',
+      message: expect.stringContaining('ignored local file "CONFIG.ENV"')
+    })
+    expect(await readFile(join(repoPath, 'CONFIG.ENV'), 'utf8')).toBe('local only\n')
+    expect(await git(['rev-parse', 'HEAD'])).toBe(before)
+  })
+
+  it('allows a clean Git-proven rename destination while preserving the ignored original name', async (context) => {
+    const [, major, minor] = /git version (\d+)\.(\d+)/.exec(await git(['--version'])) ?? []
+    if (Number(major) < 2 || (Number(major) === 2 && Number(minor) < 40)) {
+      context.skip()
+      return
+    }
+    await commitFile('old.env', 'original\nline2\nline3\n', 'config')
+    const branch = await git(['branch', '--show-current'])
+    await git(['checkout', '-qb', 'side'])
+    const target = await commitFile('old.env', 'modified\nline2\nline3\n', 'change config')
+    await git(['checkout', '-q', branch])
+    await git(['mv', 'old.env', 'new.txt'])
+    await git(['commit', '-qm', 'rename config'])
+    await writeFile(join(repoPath, '.git', 'info', 'exclude'), '*.env\n')
+    await writeFile(join(repoPath, 'old.env'), 'local only\n')
+    expect(await git(['status', '--porcelain'])).toBe('')
+
+    expect((await applyCommit(repoPath, 'cherry-pick', target)).outcome).toBe('landed')
+    expect(await readFile(join(repoPath, 'new.txt'), 'utf8')).toBe('modified\nline2\nline3\n')
+    expect(await readFile(join(repoPath, 'old.env'), 'utf8')).toBe('local only\n')
+  })
 })

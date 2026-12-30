@@ -32010,6 +32010,8 @@
     "showAllBranches": "显示所有分支",
     "actionDirty": "请先提交更改或将其存入 stash，然后重试",
     "actionFailed": "Git 未创建提交。请检查工作目录，然后重试",
+    "ignoredFileWouldBeOverwritten": "无法执行{{operation}}：将覆盖已忽略的本地文件“{{path}}”。请将文件移到安全位置，然后重试。",
+    "commitPathsUnavailable": "无法安全检查此提交将更改的路径。Git 操作未启动。",
     "operationInProgress": "请先完成或中止正在进行的 {{operation}}，然后重试",
     "checkoutBranch": "切换分支",
     "createBranch": "在此创建分支",

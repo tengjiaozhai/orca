@@ -54,6 +54,23 @@ export function gitGraphActionMessage(result: GitCommitActionResult): string | u
       { operation: operationInProgressLabel(operation) }
     )
   }
+  const ignoredFile =
+    /^Cannot (cherry-pick|revert): ignored local file "(.+)" would be overwritten\. Move it somewhere safe and try again\.$/s.exec(
+      message ?? ''
+    )
+  if (ignoredFile) {
+    return translate(
+      'gitGraph.ignoredFileWouldBeOverwritten',
+      'Cannot {{operation}}: ignored local file "{{path}}" would be overwritten. Move it somewhere safe and try again.',
+      { operation: operationInProgressLabel(ignoredFile[1]), path: ignoredFile[2] }
+    )
+  }
+  if (message === 'Could not inspect the paths this commit would change.') {
+    return translate(
+      'gitGraph.commitPathsUnavailable',
+      'Could not safely inspect the paths this commit would change. The Git action was not started.'
+    )
+  }
   return message
 }
 function operationInProgressLabel(operation: string): string {

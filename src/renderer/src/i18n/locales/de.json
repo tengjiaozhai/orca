@@ -36509,6 +36509,8 @@
     "showAllBranches": "Alle Branches anzeigen",
     "actionDirty": "Committe oder sichere deine Änderungen im Stash und versuche es erneut.",
     "actionFailed": "Git hat keinen Commit erstellt. Prüfe den Arbeitsstand und versuche es erneut.",
+    "ignoredFileWouldBeOverwritten": "{{operation}} nicht möglich: Die ignorierte lokale Datei „{{path}}“ würde überschrieben. Verschiebe sie an einen sicheren Ort und versuche es erneut.",
+    "commitPathsUnavailable": "Die Pfade, die dieser Commit ändern würde, konnten nicht sicher geprüft werden. Die Git-Aktion wurde nicht gestartet.",
     "operationInProgress": "Schließe den laufenden Vorgang {{operation}} ab oder brich ihn ab, bevor du es erneut versuchst.",
     "checkoutBranch": "Branch auschecken",
     "createBranch": "Branch hier erstellen",
