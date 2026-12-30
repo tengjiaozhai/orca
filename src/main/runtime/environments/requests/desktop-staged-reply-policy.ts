@@ -26,12 +26,13 @@ const BOT_ITEM_POLICY: StagedReplyMethodPolicy = {
   onOutcome: (o) => void recordRemoteOutcome(`bot_item_staged_reply_${o}`)
 }
 // Parsing the list and copying it to the renderer each hold the main process in one block.
-const MAX_SESSION_LIST_CHARS = 6 * 1024 * 1024
+const MAX_LIST_REPLY_CHARS = 6 * 1024 * 1024
 
 const METHODS = new Map<string, StagedReplyMethodPolicy>([
   ['bots.items.owner.show', BOT_ITEM_POLICY],
   ['bots.items.owner.list', BOT_ITEM_POLICY],
-  ['aiVault.listSessions', { maxLength: MAX_SESSION_LIST_CHARS }]
+  ['aiVault.listSessions', { maxLength: MAX_LIST_REPLY_CHARS }],
+  ['bots.chatTree', { maxLength: MAX_LIST_REPLY_CHARS }]
 ])
 
 export const desktopDedicatedCapabilitiesForMethod = (m: string): readonly RuntimeCapability[] =>

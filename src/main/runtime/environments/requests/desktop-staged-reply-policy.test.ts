@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BotChatTreeReadSchema } from '#shared/bots/chat-tree/bot-chat-tree-schema'
+import type { BotChatTreeRead } from '#shared/bots/chat-tree/bot-chat-tree'
 import {
   setRemoteRuntimeOneLink,
   clearRemoteRuntimeOneLink
@@ -261,6 +263,73 @@ describe('desktop staged reply policy', () => {
       server.calls.length = 0
       expect(await request()).toMatchObject({ ok: false, error: { code: 'reply_too_large' } })
       expect(server.calls).toHaveLength(1)
+      expect(telemetryMocks.recordRemoteOutcome).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['shared', 'dedicated'])(
+    'reads the complete large automation history in a bot chat tree over %s control',
+    async (route) => {
+      const chats: BotChatTreeRead['chats'] = Array.from({ length: 6_500 }, (_, index) => ({
+        chatId: `automation-chat-${index}`,
+        origin: 'automation',
+        originLabel: 'Recurring review',
+        title: `Recurring review ${index}`,
+        live: 'idle',
+        lastActiveAt: index,
+        unread: false,
+        closed: true,
+        closedAt: index,
+        preview: 'Reviewed the task and recorded the result. '.repeat(13),
+        run: { automationId: 'daily-review', runId: `run-${index}` },
+        foldableRunOf: 'daily-review',
+        running: [],
+        runningTotal: 0,
+        finished: [],
+        finishedTotal: 0,
+        failedTotal: 0
+      }))
+      const tree: BotChatTreeRead = { chats: [chats[0]!], workspaceChats: {} }
+      const server = createRealStagingServer(() => tree)
+      const method = 'bots.chatTree'
+      const params = { botId: 'bot-1' }
+      const raw = makeRaw((m, p, _t, env, _sig, send) => {
+        send?.beforeSend?.()
+        return server.dispatch(m, p, env)
+      })
+      socketMocks.sendOnSocket.mockImplementation((_conn, m, p, _t, env, _v, _s, caps) =>
+        server.dispatch(m, p, env, caps)
+      )
+      const request = (name = method) =>
+        route === 'shared'
+          ? handleDesktopSharedControlRequest(raw, () => () => {}, name, params, 15_000)
+          : sendDesktopOneShotRequest(CONN, { method: name, params, timeoutMs: 15_000 })
+
+      expect(await request()).toMatchObject({ ok: true, result: tree })
+      expect(server.calls).toHaveLength(1)
+
+      tree.chats = chats
+      expect(Buffer.byteLength(JSON.stringify(tree), 'utf8')).toBeGreaterThan(4 * 1024 * 1024)
+      const result = await request()
+      expect(result.ok).toBe(true)
+      if (!result.ok) {
+        throw new Error(result.error.code)
+      }
+      const decoded = BotChatTreeReadSchema.parse(result.result)
+      expect(decoded.chats).toHaveLength(6_500)
+      expect(decoded).toEqual(tree)
+
+      // Do not turn on staged decoding for unrelated methods.
+      expect(await request('status.get')).toMatchObject({
+        ok: false,
+        error: { code: 'reply_too_large' }
+      })
+
+      // Keep the main-process parsing budget bounded rather than joining unbounded histories.
+      tree.chats = [...chats, ...chats]
+      const callsBefore = server.calls.length
+      expect(await request()).toMatchObject({ ok: false, error: { code: 'reply_too_large' } })
+      expect(server.calls.length - callsBefore).toBe(1)
       expect(telemetryMocks.recordRemoteOutcome).not.toHaveBeenCalled()
     }
   )
