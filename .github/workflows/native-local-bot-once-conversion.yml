@@ -1,0 +1,72 @@
+name: Audit a real local-model recurring bot automation converted to one-time in official Orca desktop release
+on:
+  push:
+    branches: [verify/native-local-bot-once-conversion-20261231]
+permissions:
+  contents: read
+jobs:
+  release-native-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PROBE_VERSION: '1.4.328'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Select isolated runner directory
+        shell: bash
+        run: printf 'PROBE_ROOT=%s\n' "$RUNNER_TEMP/orca-desktop-release-proof" >> "$GITHUB_ENV"
+      - name: Download and verify the official x64 Debian package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROBE_ROOT/artifacts" "$PROBE_ROOT/playwright"
+          deb="$PROBE_ROOT/orca-ide_1.4.328_amd64.deb"
+          curl --fail --location --retry 2 --max-time 180 -o "$deb" "https://github.com/stablyai/orca/releases/download/v1.4.328/orca-ide_1.4.328_amd64.deb"
+          echo "b51c933fc5cf390a9c09bf60f6c7333188e9b01584a3dab59ebe940e958beafd  $deb" | sha256sum --check | tee "$PROBE_ROOT/artifacts/release-checksum.txt"
+          dpkg-deb -f "$deb" Package Version Architecture | tee "$PROBE_ROOT/artifacts/package-metadata.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y "$deb" xvfb xauth dbus-x11
+          dpkg-query -W -f='${Package} ${Version}\n' orca-ide | tee "$PROBE_ROOT/artifacts/installed-version.txt"
+          desktop="$(dpkg -L orca-ide | grep '/applications/.*\.desktop$' | head -1)"
+          test -n "$desktop"
+          app="$(python3 -c 'import configparser,shlex,sys;c=configparser.ConfigParser(interpolation=None);c.read(sys.argv[1]);print(shlex.split(c["Desktop Entry"]["Exec"])[0])' "$desktop")"
+          case "$app" in /*) ;; *) app="$(command -v "$app")";; esac
+          test -x "$app"
+          printf 'PROBE_APP=%s\n' "$app" >> "$GITHUB_ENV"
+          npm install --prefix "$PROBE_ROOT/playwright" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+      - name: Download and verify official open-source local model runtime and weights
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROBE_ROOT/local-agent/opencode" "$PROBE_ROOT/local-agent/llama"
+          cd "$PROBE_ROOT/local-agent"
+          curl -fL --retry 2 --max-time 180 https://github.com/anomalyco/opencode/releases/download/v1.18.31/opencode-linux-x64.tar.gz -o opencode.tgz
+          echo 'e9312be75ed803b7415fc2aeabda1f4fe938912a39673762dc0c38c0e11ebde4  opencode.tgz' | sha256sum -c -
+          tar -xzf opencode.tgz -C opencode
+          curl -fL --retry 2 --max-time 180 https://github.com/ggml-org/llama.cpp/releases/download/b13816/llama-b13816-bin-ubuntu-x64.tar.gz -o llama.tgz
+          echo '62055a9a9e32a113010d2de49c3aaf21cc50be28ce66e39d6f45ecf0955ccfb3  llama.tgz' | sha256sum -c -
+          tar -xzf llama.tgz -C llama
+          curl -fL --retry 2 --max-time 300 https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf -o model.gguf
+          echo 'cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046  model.gguf' | sha256sum -c -
+          find . -type f \( -name opencode -o -name llama-server \) -perm -u+x -print
+      - name: Launch installed desktop with hidden renderers on a disposable Xvfb display
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo unshare --net --fork bash -c 'set -e; ip link set lo up; exec runuser -u "$1" -- env PATH="$2" PROBE_ROOT="$3" PROBE_APP="$4" PROBE_VERSION="$5" CI=1 timeout 1150s xvfb-run -a --server-args="-screen 0 1280x900x24" dbus-run-session -- node "$6"' bash "$(id -un)" "$PATH" "$PROBE_ROOT" "$PROBE_APP" "$PROBE_VERSION" "$PWD/.github/verification/native-local-bot-once-conversion/once-conversion-probe.mjs"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-local-bot-once-conversion
+          path: ${{ runner.temp }}/orca-desktop-release-proof/artifacts/
+          retention-days: 7
+          if-no-files-found: error
+
