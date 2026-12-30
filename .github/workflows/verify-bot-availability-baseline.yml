@@ -1,0 +1,87 @@
+name: Verify zh-Hant mobile bot availability refusal (baseline only)
+on:
+  push:
+    branches: [verify/bot-availability-baseline-64935]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 3592ddea1c5445cd78557d886941eeeacfc10c53
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact upstream parent and isolate validation files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          printf '%s\n' '.github/verification/bot-availability-browser-proof.mjs' '.github/verification/bot-availability-real-host-proof.test.ts' '.github/workflows/verify-bot-availability-baseline.yml' | sort > "$RUNNER_TEMP/expected"
+          git diff --name-only "$BASE" HEAD | sort > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          mkdir -p "$RUNNER_TEMP/bot-availability"
+          cp .github/verification/bot-availability-browser-proof.mjs .github/verification/bot-availability-real-host-proof.test.ts "$RUNNER_TEMP/bot-availability/"
+          git checkout --detach "$BASE"
+          test "$(git rev-parse HEAD^{tree})" = fad4bae45639a60d7ca46dcb4b092931964e79ec
+          git diff --exit-code
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Use real Chromium installed on hosted runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null; then
+            browser="$(command -v google-chrome)"
+            "$browser" --version
+            echo "ORCA_BROWSER_EXECUTABLE=$browser" >> "$GITHUB_ENV"
+          elif command -v chromium >/dev/null; then
+            browser="$(command -v chromium)"
+            "$browser" --version
+            echo "ORCA_BROWSER_EXECUTABLE=$browser" >> "$GITHUB_ENV"
+          else
+            node node_modules/playwright-core/cli.js install chromium --only-shell
+          fi
+      - name: Build unmodified production mobile-web UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ORCA_REPO="$GITHUB_WORKSPACE" ORCA_PROOF_DIR="$RUNNER_TEMP/bot-availability"
+          timeout 360s node --input-type=module -e "import {buildMobileWebAppBundle} from './config/scripts/build/mobile-web-app/build-mobile-web-app-bundle.mjs'; const b=await buildMobileWebAppBundle({outDir:process.env.ORCA_PROOF_DIR+'/baseline-bundle'}); console.log(JSON.stringify({buildId:b.manifest.buildId,fullRoutes:b.routeKeys.length}));" | tee "$ORCA_PROOF_DIR/build.log"
+      - name: Establish actual host-to-paired-mobile baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ORCA_REPO="$GITHUB_WORKSPACE" ORCA_PROOF_DIR="$RUNNER_TEMP/bot-availability"
+          mkdir -p "$RUNNER_TEMP/isolated-home"
+          export HOME="$RUNNER_TEMP/isolated-home"
+          cp "$ORCA_PROOF_DIR/bot-availability-real-host-proof.test.ts" src/main/runtime/rpc/methods/bot-availability-real-host-proof.test.ts
+          timeout 420s node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/runtime/rpc/methods/bot-availability-real-host-proof.test.ts --maxWorkers=2 2>&1 | tee "$ORCA_PROOF_DIR/run.log"
+          grep -F 'PASS: real zh-Hant mobile settings shown; actual host setting change and existing RPC rejection render English; bot unchanged' "$ORCA_PROOF_DIR/run.log"
+          test -s "$ORCA_PROOF_DIR/baseline-untranslated-refusal.png"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bot-availability-64935-baseline
+          path: |
+            ${{ runner.temp }}/bot-availability/*.png
+            ${{ runner.temp }}/bot-availability/*.log
+            ${{ runner.temp }}/bot-availability/trace.json
+          retention-days: 7
+          if-no-files-found: error
