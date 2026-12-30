@@ -81,8 +81,21 @@ async function main(){
  const rows=()=>page.locator('[data-worktree-row-key]:visible')
  const targetRow=page.locator('[data-worktree-row-key][data-worktree-id='+JSON.stringify(baseInfo.id)+']:visible').first()
  if(!await targetRow.isVisible().catch(()=>false)){
-  const workspaces=page.getByRole('button',{name:'Workspaces',exact:true})
-  if(await workspaces.isVisible().catch(()=>false))await workspaces.click()
+  const threadOptions=page.getByRole('button',{name:/^Thread options/}).first()
+  if(!await threadOptions.isVisible().catch(()=>false)){
+    const toggle=page.getByRole('button',{name:'Toggle sidebar',exact:true})
+    if(await toggle.isVisible().catch(()=>false))await toggle.click()
+  }
+  if(await threadOptions.isVisible().catch(()=>false)){
+    await threadOptions.click()
+    const submenu=page.getByRole('menuitem',{name:/^Show\b/}).first()
+    if(await submenu.isVisible().catch(()=>false)){
+      await submenu.hover()
+      const workspaceChoice=page.getByRole('menuitemradio',{name:'Workspaces',exact:true})
+      if(await waitFor(async()=>workspaceChoice.isVisible(),5000)){await workspaceChoice.click();await page.keyboard.press('Escape');await page.keyboard.press('Escape')}
+      else record('move-workspace-choice-not-ready',(await page.locator('body').innerText()).slice(-1500))
+    }else record('move-show-menu-not-ready',(await page.locator('body').innerText()).slice(-1500))
+  }
  }
  if(!await waitFor(async()=>targetRow.isVisible(),15000)){record('move-sidebar-not-ready',{visibleRows:await rows().allTextContents()});await snapshot('04-move-sidebar-missing');return}
  const lines=()=>page.locator('.monaco-editor:visible .view-lines .view-line')
