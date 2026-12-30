@@ -85,6 +85,12 @@ async function main(){
  const settings=page.getByRole('button',{name:'Settings',exact:true})
  if(!await settings.isVisible().catch(()=>false))throw new Error('No actual Settings button')
  await settings.click()
+ // The first Settings click opens the observed account menu, rather than the Settings surface.
+ const accountSettings=page.getByRole('menuitem',{name:'Settings',exact:true})
+ const textSettings=page.getByText('Settings',{exact:true})
+ if(await waitFor(async()=>await accountSettings.isVisible().catch(()=>false),3000))await accountSettings.click()
+ else if(await textSettings.count()===1&&await textSettings.isVisible().catch(()=>false))await textSettings.click()
+ else {await snapshot('actual-settings-menu-unavailable');return}
  const nav=page.locator('[data-settings-sidebar]').getByText('Quick Commands',{exact:true})
  if(!await waitFor(async()=>await nav.isVisible(),15000)){await snapshot('04-quick-settings-not-visible');record('settings-navigation-unavailable','No visible Quick Commands navigation');return}
  await nav.click();await snapshot('04-quick-settings')
