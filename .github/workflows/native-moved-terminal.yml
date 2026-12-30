@@ -1,0 +1,60 @@
+name: Verify native moved terminal process survival
+on:
+  push:
+    branches: [verify/native-moved-terminal-20261231]
+permissions:
+  contents: read
+jobs:
+  release-native-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PROBE_VERSION: '1.4.328'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Select isolated runner directory
+        shell: bash
+        run: printf 'PROBE_ROOT=%s\n' "$RUNNER_TEMP/orca-moved-terminal-proof" >> "$GITHUB_ENV"
+      - name: Download and verify the official x64 Debian package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROBE_ROOT/artifacts" "$PROBE_ROOT/playwright"
+          deb="$PROBE_ROOT/orca-ide_1.4.328_amd64.deb"
+          curl --fail --location --retry 2 --max-time 180 -o "$deb" "https://github.com/stablyai/orca/releases/download/v1.4.328/orca-ide_1.4.328_amd64.deb"
+          echo "b51c933fc5cf390a9c09bf60f6c7333188e9b01584a3dab59ebe940e958beafd  $deb" | sha256sum --check | tee "$PROBE_ROOT/artifacts/release-checksum.txt"
+          dpkg-deb -f "$deb" Package Version Architecture | tee "$PROBE_ROOT/artifacts/package-metadata.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y "$deb" xvfb xauth dbus-x11
+          dpkg-query -W -f='${Package} ${Version}\n' orca-ide | tee "$PROBE_ROOT/artifacts/installed-version.txt"
+          desktop="$(dpkg -L orca-ide | grep '/applications/.*\.desktop$' | head -1)"
+          test -n "$desktop"
+          app="$(python3 -c 'import configparser,shlex,sys;c=configparser.ConfigParser(interpolation=None);c.read(sys.argv[1]);print(shlex.split(c["Desktop Entry"]["Exec"])[0])' "$desktop")"
+          case "$app" in /*) ;; *) app="$(command -v "$app")";; esac
+          test -x "$app"
+          printf 'PROBE_APP=%s\n' "$app" >> "$GITHUB_ENV"
+          npm install --prefix "$PROBE_ROOT/playwright" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+      - name: Launch installed desktop with hidden renderers on a disposable Xvfb display
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 420s xvfb-run -a --server-args="-screen 0 1280x900x24" dbus-run-session -- node "$GITHUB_WORKSPACE/.github/verification/native-desktop-release/terminal-move-probe.mjs"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-moved-terminal-proof
+          path: |
+            ${{ runner.temp }}/orca-moved-terminal-proof/artifacts/
+          retention-days: 7
+          if-no-files-found: error
