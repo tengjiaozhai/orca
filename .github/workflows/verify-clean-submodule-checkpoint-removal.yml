@@ -1,0 +1,95 @@
+name: Verify clean submodule checkpoint removal
+on:
+  push:
+    branches: [verify/clean-submodule-checkpoint-removal-20261231]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 288575d1dcb8980f90c8e3c4da34c34b796099fc
+      PRODUCTION: eed1e2e7b718afe26475d5d5c3bc0cc61106287a
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 12
+          persist-credentials: false
+      - name: Isolate proof and exact source-only commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "$PRODUCTION^")" = "$BASE"
+          proof="$RUNNER_TEMP/checkpoint-removal-proof"
+          mkdir -p "$proof"
+          cp .github/verification/checkpoint-removal-proof/* "$proof/"
+          git checkout --detach "$PRODUCTION"
+          git diff --check "$BASE" HEAD
+          git rev-parse HEAD^{tree} > "$proof/production-tree"
+          git diff --name-only "$BASE" HEAD > "$proof/files"
+          ! grep -E '^\.github/(verification|workflows)/' "$proof/files"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Real checkpoint capture and actual worktree removal before and after
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/checkpoint-removal-proof"
+          script=".orca-checkpoint-removal-proof.ts"
+          testfile="src/main/git/worktrees/removal/worktree-submodule-removal-real-git.test.ts"
+          cp "$proof/replay.ts" "$script"
+          git show "$PRODUCTION:$testfile" > "$proof/added-regression.test.ts"
+          trap 'rm -f "$script"' EXIT
+          git checkout --detach "$BASE"
+          TSX_TSCONFIG_PATH=config/tsconfig.node.json NODE_OPTIONS=--conditions=orca-source timeout 120s node --import tsx "$script" before "$proof" | tee "$proof/before.json"
+          cp "$proof/added-regression.test.ts" "$testfile"
+          set +e
+          timeout 300s pnpm test "$testfile" --maxWorkers=2 -t 'removes clean initialized submodules after Orca|keeps a dirty checkpoint|keeps a same-tree checkpoint|keeps a clean checkpoint referenced' > "$proof/baseline-regression.log" 2>&1
+          failed=$?
+          set -e
+          cat "$proof/baseline-regression.log"
+          test "$failed" -ne 0 && test "$failed" -ne 124
+          grep -Eq '4 failed|4 tests? failed' "$proof/baseline-regression.log"
+          grep -q 'AssertionError' "$proof/baseline-regression.log"
+          git restore "$testfile"
+          git checkout --detach "$PRODUCTION"
+          TSX_TSCONFIG_PATH=config/tsconfig.node.json NODE_OPTIONS=--conditions=orca-source timeout 120s node --import tsx "$script" after "$proof" | tee "$proof/after.json"
+          rm -f "$script"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Existing submodule removal performance contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 180s pnpm test:perf:contracts src/main/git/worktrees/removal/worktree-submodule-removal-preflight.performance.test.ts --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/checkpoint-removal-proof/performance.log"
+      - name: Official changed-source preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCTION"
+          test "$(git rev-parse HEAD^{tree})" = "$(cat "$RUNNER_TEMP/checkpoint-removal-proof/production-tree")"
+          git diff --exit-code
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/checkpoint-removal-proof/changed-check.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: checkpoint-removal-real-git
+          path: |
+            ${{ runner.temp }}/checkpoint-removal-proof/*.log
+            ${{ runner.temp }}/checkpoint-removal-proof/before.json
+            ${{ runner.temp }}/checkpoint-removal-proof/after.json
+          retention-days: 7
+          if-no-files-found: error
