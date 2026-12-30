@@ -87,16 +87,32 @@ async function main(){
  const row=(name)=>page.locator('[data-file-explorer-row]').filter({has:page.getByText(name,{exact:true})}).first()
  const preview=()=>page.locator('.markdown-preview:visible .markdown-body')
  const rendered=async()=>await preview().allTextContents().then(v=>v.join('\n'))
+ let currentName='guide.md', openCount=0
  async function showFile(dir,name){
    const activated=await cli(['worktree','activate','--worktree','path:'+dir,'--json'],dir)
    if(!activated?.ok)throw new Error('Actual worktree activate failed')
    const opened=await cli(['file','open',name,'--worktree','path:'+dir,'--focus','--json'],dir)
    if(!opened?.ok)throw new Error('Actual Markdown open failed')
-   if(!await waitFor(async()=>await page.locator('[aria-label="Preview"]:visible').count(),15000))throw new Error('No Markdown Preview toggle')
+   currentName=name
+   const sourceVisible=!!await waitFor(async()=>await page.locator('[aria-label="Source"]:visible').count(),15000)
+   await snapshot('opened-markdown-'+(++openCount))
+   record('actual-editor-view-controls',{sourceVisible,controls:await page.locator('[aria-label="Source"]:visible,[aria-label="Rich Editor"]:visible,[aria-label="Preview"]:visible').evaluateAll(els=>els.map(el=>({label:el.getAttribute('aria-label'),checked:el.getAttribute('aria-checked')})))})
+   if(!sourceVisible)throw new Error('No Markdown Source toggle')
  }
  async function mode(name){
-   const control=page.locator('[aria-label="'+name+'"]:visible').first()
-   await control.click({timeout:5000})
+   if(name==='Source'){
+     await page.locator('[aria-label="Source"]:visible').first().click({timeout:5000})
+     return
+   }
+   // Released v1.4.328 getMarkdownViewModes only offers Source/Rich in edit tabs.
+   // Its actual source-tab context menu explicitly opens a separate read-only Markdown Preview.
+   const tab=page.locator('[data-tab-id]:visible').filter({has:page.getByText(currentName,{exact:true})}).first()
+   if(!await tab.isVisible().catch(()=>false))throw new Error('No visible source tab for preview')
+   await tab.click({button:'right'})
+   await snapshot('preview-menu-'+openCount)
+   const item=page.getByRole('menuitem',{name:/^Open Markdown Preview/})
+   if(!await item.isVisible().catch(()=>false))throw new Error('No actual Open Markdown Preview menu item')
+   await item.click({timeout:5000})
  }
  async function checkPreview(want,not){
    const ok=!!await waitFor(async()=>{const s=await rendered();return s.includes(want)&&!s.includes(not)},15000)
