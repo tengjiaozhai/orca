@@ -1,0 +1,132 @@
+name: Isolated local runtime isolation verification
+
+on:
+  push:
+    branches: [verify/local-runtime-isolation-v2]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      CI: 'true'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Resolve exact commits and remove verification-only files
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/local-runtime-isolation-evidence"
+          mkdir -p "$evidence"
+          cp .github/orca-verification/local-runtime-isolation-proof.cjs "$RUNNER_TEMP/local-runtime-isolation-proof.cjs"
+          candidate="$(git rev-parse HEAD^)"
+          base="$(git rev-parse "$candidate^")"
+          test "$base" = 746e4b5b635992faa487b0ca4ed8ad0b77e59114
+          actual="$(git diff --name-only "$base" "$candidate" | sort)"
+          expected="$(printf '%s\n' src/shared/project/catalog/project-compatibility-merge.ts src/renderer/src/runtime/hosts/preflight/local-project-runtime-isolation.test.ts | sort)"
+          test "$actual" = "$expected"
+          printf 'BASE_SHA=%s\nCANDIDATE_SHA=%s\nEVIDENCE=%s\n' "$base" "$candidate" "$evidence" >> "$GITHUB_ENV"
+          printf 'baseline=%s\ncandidate=%s\nverification=%s\n' "$base" "$candidate" "$(git rev-parse HEAD)" | tee "$evidence/commits.txt"
+          git diff "$base" "$candidate" > "$evidence/candidate.patch"
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+          test ! -e .github/orca-verification/local-runtime-isolation-proof.cjs
+
+      - name: Install pinned toolchain and repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          native-runtime: node
+          persist-native-cache: 'false'
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+
+      - name: Install mobile workspace dependencies for shared-code checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 6m pnpm -C mobile install --frozen-lockfile --ignore-scripts
+          git diff --exit-code -- package.json pnpm-lock.yaml mobile/package.json mobile/pnpm-lock.yaml
+          test -z "$(git status --porcelain)"
+
+      - name: Reproduce real catalog and Windows preflight regression on baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASE_SHA"
+          test -z "$(git status --porcelain)"
+          set +e
+          timeout 30s node --import tsx "$RUNNER_TEMP/local-runtime-isolation-proof.cjs" 2>&1 | tee "$EVIDENCE/before-caller.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          node --input-type=module -e 'import {readFileSync} from "node:fs"; import assert from "node:assert/strict"; const cases=JSON.parse(readFileSync(process.env.EVIDENCE+"/before-caller.log","utf8")); assert.equal(cases.length,10); assert.deepEqual(cases.filter(c=>!c.pass).map(c=>c.name),["inherit native Windows","inherit local Debian","missing server-only distro","native WSL checkout"]);'
+          testfile=src/renderer/src/runtime/hosts/preflight/local-project-runtime-isolation.test.ts
+          git show "$CANDIDATE_SHA:$testfile" > "$testfile"
+          set +e
+          timeout 3m pnpm test "$testfile" --maxWorkers=2 2>&1 | tee "$EVIDENCE/baseline-test.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -F '1 failed' "$EVIDENCE/baseline-test.log"
+          grep -F 'global-default' "$EVIDENCE/baseline-test.log"
+          grep -F 'project-override' "$EVIDENCE/baseline-test.log"
+          rm "$testfile"
+          test -z "$(git status --porcelain)"
+          git checkout --detach "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+
+      - name: Verify local launch runtime isolation and controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 30s node --import tsx "$RUNNER_TEMP/local-runtime-isolation-proof.cjs" 2>&1 | tee "$EVIDENCE/after-caller.log"
+          node --input-type=module -e 'import {readFileSync} from "node:fs"; import assert from "node:assert/strict"; const cases=JSON.parse(readFileSync(process.env.EVIDENCE+"/after-caller.log","utf8")); assert.equal(cases.length,10); assert.ok(cases.every(c=>c.pass));'
+          timeout 3m pnpm test src/renderer/src/runtime/hosts/preflight/local-project-runtime-isolation.test.ts --maxWorkers=2 2>&1 | tee "$EVIDENCE/after-test.log"
+          grep -F '1 passed' "$EVIDENCE/after-test.log"
+          test -z "$(git status --porcelain)"
+
+      - name: Official changed-code preflight on clean candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          timeout 25m pnpm check:changed --base="$BASE_SHA" --force --maxWorkers=2 2>&1 | tee "$EVIDENCE/check-changed.log"
+          test -z "$(git status --porcelain)"
+
+      - name: Summarize observed runtime before and after
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## Real catalog to launch-preflight logic'
+            echo 'Synthetic repositories, with Windows platform parameter on Linux runner (not a physical Windows spawn).'
+            for label in before after; do
+              echo "### $label"
+              echo '<pre>'
+              cat "$EVIDENCE/$label-caller.log" 2>/dev/null || true
+              echo '</pre>'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: local-runtime-isolation-verification-evidence
+          path: ${{ runner.temp }}/local-runtime-isolation-evidence
+          if-no-files-found: warn
+          retention-days: 7
