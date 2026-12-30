@@ -1,0 +1,18 @@
+{
+  "before": {
+    "ok": false,
+    "output": "██  ██ ██🬺🬏   ██  ██   ██🬺🬏     ████ ██     ██🬺🬏   \n  ████🬺🬏 ~~██   ██  ~~ ██~~██   ██~~~~ ██     ~~██   \n  ██  ██ ██████ 🬁🬬████ 🬁🬬██~~   🬁🬬████ 🬁🬬████ ██████ \n  ~~  ~~ ~~~~~~   ~~~~   ~~       ~~~~   ~~~~ ~~~~~~\n\n┌  Upgrade\n│\n■  kilo is installed to /home/fixture/.local/bin/kilo and may be managed by a package manager\n│\n◆  Install anyways?\n│  ○ Yes\n│  ● No\n└\nStopped because the updater asked a question Orca can't answer. Update it the way you installed it, or run the command in a terminal.\n\nOrca reads Kilo CLI 7.8.0 from /home/fixture/.local/bin/kilo; the latest release is 7.9.0.",
+    "command": "kilo upgrade",
+    "latestVersion": "7.9.0"
+  },
+  "after": {
+    "ok": false,
+    "output": "██  ██ ██🬺🬏   ██  ██   ██🬺🬏     ████ ██     ██🬺🬏   \n  ████🬺🬏 ~~██   ██  ~~ ██~~██   ██~~~~ ██     ~~██   \n  ██  ██ ██████ 🬁🬬████ 🬁🬬██~~   🬁🬬████ 🬁🬬████ ██████ \n  ~~  ~~ ~~~~~~   ~~~~   ~~       ~~~~   ~~~~ ~~~~~~\n\n┌  Upgrade\n│\n■  kilo is installed to /home/fixture/.local/bin/kilo and may be managed by a package manager\n│\n◆  Install anyways?\n│  ○ Yes\n│  ● No\n└\nStopped because the updater asked a question Orca can't answer. Update it the way you installed it, or run the command in a terminal.\n\nOrca reads Kilo CLI 7.8.0 from /home/fixture/.local/bin/kilo; the latest release is 7.9.0.",
+    "stopReason": {
+      "code": "agentCliUpdaterUnanswerablePrompt",
+      "offset": 378
+    },
+    "command": "kilo upgrade",
+    "latestVersion": "7.9.0"
+  }
+}
