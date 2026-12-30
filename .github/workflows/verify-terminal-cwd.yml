@@ -1,0 +1,104 @@
+name: Verify exact terminal startup cwd (isolated)
+on:
+  push:
+    branches: [verify/terminal-cwd]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      CI: 'true'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      BASE: '746e4b5b635992faa487b0ca4ed8ad0b77e59114'
+      FIX: 'src/shared/shell/launch/terminal-startup-cwd.ts'
+      TEST: 'src/shared/shell/launch/terminal-startup-cwd.test.ts'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Isolate exact source-only production parent
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/terminal-cwd-evidence"
+          mkdir -p "$evidence"
+          cp .github/orca-verification/terminal-cwd-proof.mts "$RUNNER_TEMP/probe.mts"
+          candidate="$(git rev-parse HEAD^)"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          test "$(git diff --name-only "$BASE" "$candidate" | sort)" = "$(printf '%s\n' "$FIX" "$TEST" | sort)"
+          test "$(git rev-parse "$BASE:$FIX")" = 19e535080f57ea498be1c977e02d38d52c444d0d
+          test "$(git rev-parse "$candidate:$FIX")" = 95679675eef4cc1b4b8aa66a8dab9014da784abb
+          test "$(git rev-parse "$candidate:$TEST")" = 873375b59d497dac919c1689c98498b67ca80ed6
+          git diff --check "$BASE" "$candidate"
+          printf 'CANDIDATE=%s\nEVIDENCE=%s\n' "$candidate" "$evidence" >> "$GITHUB_ENV"
+          printf 'baseline=%s\ncandidate=%s\nverification=%s\n' "$BASE" "$candidate" "$(git rev-parse HEAD)" | tee "$evidence/commits.txt"
+          git diff "$BASE" "$candidate" > "$evidence/candidate.patch"
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+      - name: Install mobile workspace dependencies for shared-code gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 6m pnpm -C mobile install --frozen-lockfile --ignore-scripts
+          test -z "$(git status --porcelain)"
+      - name: Reproduce actual startup shell cwd against base
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASE"
+          test -z "$(git status --porcelain)"
+          set +e
+          timeout 30s bun "$RUNNER_TEMP/probe.mts" 2>&1 | tee "$EVIDENCE/before.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -F '"withBoth":false' "$EVIDENCE/before.log"
+          grep -F '"onlyIntended":false' "$EVIDENCE/before.log"
+          git show "$CANDIDATE:$TEST" > "$TEST"
+          set +e
+          timeout 2m node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$TEST" --maxWorkers=2 2>&1 | tee "$EVIDENCE/baseline-test.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -F 'keeps the literal trailing space in a POSIX terminal startup directory' "$EVIDENCE/baseline-test.log"
+          grep -F '1 failed' "$EVIDENCE/baseline-test.log"
+          rm "$TEST"
+          test -z "$(git status --porcelain)"
+          git checkout --detach "$CANDIDATE"
+      - name: Verify actual fixed startup cwd and owning regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          timeout 30s bun "$RUNNER_TEMP/probe.mts" 2>&1 | tee "$EVIDENCE/after.log"
+          timeout 2m node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$TEST" --maxWorkers=2 2>&1 | tee "$EVIDENCE/fixed-test.log"
+      - name: Official changed-code gate on exact source-only candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -z "$(git status --porcelain)"
+          timeout 32m pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$EVIDENCE/check-changed.log"
+          test -z "$(git status --porcelain)"
+      - name: Upload synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: terminal-cwd-evidence
+          path: ${{ runner.temp }}/terminal-cwd-evidence
+          retention-days: 3
