@@ -1,0 +1,121 @@
+name: Verify disabled bot agent refusal localization (real paired UI)
+on:
+  push:
+    branches: [verify/bot-availability-localization-64935-final]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 0275bf093949365dfa05d8dc9b1b5304495b83ec
+      PRODUCTION_TREE: b0bb1dab8228aa1ab8205f947cfa3563cfba8c4b
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check exact source-only parent and isolate verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          production="$(git rev-parse HEAD^)"
+          test "$(git rev-parse HEAD~2)" = "$BASE"
+          test "$(git rev-parse HEAD^^{tree})" = "$PRODUCTION_TREE"
+          printf '%s\n' '.github/verification/bot-availability-ab-browser-proof.mjs' '.github/verification/bot-availability-ab-real-host-proof.test.ts' '.github/workflows/verify-bot-availability-ab.yml' | sort > "$RUNNER_TEMP/expected"
+          git diff --name-only "$production" HEAD | sort > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          printf '%s\n' "$production" > "$RUNNER_TEMP/production-commit"
+          mkdir -p "$RUNNER_TEMP/bot-availability"
+          cp .github/verification/bot-availability-ab-browser-proof.mjs .github/verification/bot-availability-ab-real-host-proof.test.ts "$RUNNER_TEMP/bot-availability/"
+          git checkout --detach "$production"
+          git diff --check "$BASE" HEAD
+          git diff --exit-code
+          git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/production-files"
+          test "$(wc -l < "$RUNNER_TEMP/production-files")" -eq 12
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Use real Chromium and CJK fonts (same package as official E2E)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null; then
+            browser="$(command -v google-chrome)"
+            "$browser" --version
+            echo "ORCA_BROWSER_EXECUTABLE=$browser" >> "$GITHUB_ENV"
+          elif command -v chromium >/dev/null; then
+            browser="$(command -v chromium)"
+            "$browser" --version
+            echo "ORCA_BROWSER_EXECUTABLE=$browser" >> "$GITHUB_ENV"
+          else
+            node node_modules/playwright-core/cli.js install chromium --only-shell
+          fi
+          if [ -z "$(fc-list :lang=zh family)" ]; then
+            timeout 1200s sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fi
+          test -n "$(fc-list :lang=zh family)"
+          fc-match :lang=zh
+      - name: Real baseline and fixed mobile UI against corresponding actual host source
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ORCA_REPO="$GITHUB_WORKSPACE" ORCA_PROOF_DIR="$RUNNER_TEMP/bot-availability"
+          production="$(cat "$RUNNER_TEMP/production-commit")"
+          fixture=src/main/runtime/rpc/methods/bot-availability-ab-real-host-proof.test.ts
+          mapfile -t changed < "$RUNNER_TEMP/production-files"
+          trap 'rm -f "$fixture"; git restore --source="$production" -- "${changed[@]}"' EXIT
+          for phase in before after; do
+            export ORCA_PROOF_PHASE="$phase"
+            if [ "$phase" = before ]; then
+              git restore --source="$BASE" -- "${changed[@]}"
+              test "$(git diff --name-only "$BASE" | wc -l)" -eq 0
+            else
+              git restore --source="$production" -- "${changed[@]}"
+              git diff --exit-code
+            fi
+            node mobile/scripts/build-compressed-locale-catalogs.mjs
+            timeout 360s node --input-type=module -e "import {buildMobileWebAppBundle} from './config/scripts/build/mobile-web-app/build-mobile-web-app-bundle.mjs'; const b=await buildMobileWebAppBundle({outDir:process.env.ORCA_PROOF_DIR+'/'+process.env.ORCA_PROOF_PHASE+'-bundle'}); console.log(JSON.stringify({buildId:b.manifest.buildId,fullRoutes:b.routeKeys.length}));" | tee "$ORCA_PROOF_DIR/$phase-build.log"
+            cp "$ORCA_PROOF_DIR/bot-availability-ab-real-host-proof.test.ts" "$fixture"
+            timeout 420s node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$fixture" --maxWorkers=2 2>&1 | tee "$ORCA_PROOF_DIR/$phase-run.log"
+            rm "$fixture"
+            grep -F "PASS actual paired mobile refusal with alternatives $phase" "$ORCA_PROOF_DIR/$phase-run.log"
+            grep -F "PASS actual paired mobile refusal without alternatives $phase" "$ORCA_PROOF_DIR/$phase-run.log"
+            grep -F "PASS real available selection saved $phase" "$ORCA_PROOF_DIR/$phase-run.log"
+            grep -F "PASS all actual host-to-mobile assertions $phase" "$ORCA_PROOF_DIR/$phase-run.log"
+            test -s "$ORCA_PROOF_DIR/$phase-refusal.png"
+            test -s "$ORCA_PROOF_DIR/$phase-no-alternatives.png"
+            test -s "$ORCA_PROOF_DIR/$phase-normal-choice.png"
+          done
+          grep -F 'PASS exact mobile resolver: old/unknown fallback, known zh-Hant, unrelated save unchanged' "$ORCA_PROOF_DIR/after-run.log"
+      - name: Official check gate on exact production source commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          test "$(git rev-parse HEAD)" = "$(cat "$RUNNER_TEMP/production-commit")"
+          test "$(git rev-parse HEAD^{tree})" = "$PRODUCTION_TREE"
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/bot-availability/changed-check.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bot-availability-64935-ab-proof
+          path: |
+            ${{ runner.temp }}/bot-availability/*.png
+            ${{ runner.temp }}/bot-availability/*.log
+            ${{ runner.temp }}/bot-availability/*-trace.json
+          retention-days: 7
+          if-no-files-found: error
