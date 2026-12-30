@@ -1,0 +1,108 @@
+name: Verify cached LFS PDF preview (real Git LFS and renderer)
+on:
+  push:
+    branches: [verify/lfs-pdf-preview-20261230]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: d86500bf22783fb009f8ede88b921bbce64e321f
+      PRODUCTION: d1c277e8a40f2ab02072bf524f60546049866bd0
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 12
+          persist-credentials: false
+      - name: Isolate temporary proof and exact source-only commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "$PRODUCTION^")" = "$BASE"
+          proof="$RUNNER_TEMP/lfs-pdf-proof"
+          mkdir -p "$proof"
+          cp .github/verification/lfs-pdf-proof/* "$proof/"
+          git checkout --detach "$PRODUCTION"
+          git diff --check "$BASE" HEAD
+          git rev-parse HEAD^{tree} > "$proof/production-tree"
+          git diff --name-only "$BASE" HEAD > "$proof/files"
+          ! grep -E '^\.github/(verification|workflows)/' "$proof/files"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - name: Use Git LFS and headless Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          git lfs version
+          if command -v google-chrome >/dev/null; then
+            echo "ORCA_FIXTURES_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          elif command -v chromium >/dev/null; then
+            echo "ORCA_FIXTURES_BROWSER=$(command -v chromium)" >> "$GITHUB_ENV"
+          else
+            node node_modules/playwright-core/cli.js install chromium --only-shell
+          fi
+      - name: Real normal Git LFS workflow before and after with byte/digest controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/lfs-pdf-proof"
+          script=".orca-lfs-pdf-proof.ts"
+          cp "$proof/replay.ts" "$script"
+          trap 'rm -f "$script"' EXIT
+          git checkout --detach "$BASE"
+          TSX_TSCONFIG_PATH=tsconfig.json timeout 60s node --import tsx "$script" "$proof" before | tee "$proof/before.log"
+          git checkout --detach "$PRODUCTION"
+          TSX_TSCONFIG_PATH=tsconfig.json timeout 60s node --import tsx "$script" "$proof" after | tee "$proof/after.log"
+          rm -f "$script"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Render official desktop viewer using actual Git diff outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/lfs-pdf-proof"
+          component="src/renderer/src/components/editor/diff/large-files"
+          fixture="$component/LfsPdfProof.fixture.tsx"
+          data="$component/LfsPdfProof.data.json"
+          test ! -e "$fixture" && test ! -e "$data"
+          cp "$proof/fixture.tsx" "$fixture"
+          python3 - "$proof" "$data" <<'PY'
+          import json,sys,pathlib
+          p=pathlib.Path(sys.argv[1])
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({state:json.loads((p/(state+'.json')).read_text()) for state in ('before','after')}))
+          PY
+          trap 'rm -f "$fixture" "$data"' EXIT
+          timeout 420s pnpm fixtures:shot --once editor/diff/large-files/LfsPdfProof --theme light --out "$proof/screenshots" 2>&1 | tee "$proof/fixture.log"
+          test "$(find "$proof/screenshots" -type f -name '*.png' | wc -l)" -eq 4
+          rm -f "$fixture" "$data"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Official changed-source preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCTION"
+          test "$(git rev-parse HEAD^{tree})" = "$(cat "$RUNNER_TEMP/lfs-pdf-proof/production-tree")"
+          git diff --exit-code
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/lfs-pdf-proof/changed-check.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cached-lfs-pdf-real-git-and-viewer
+          path: |
+            ${{ runner.temp }}/lfs-pdf-proof/screenshots/**/*.png
+            ${{ runner.temp }}/lfs-pdf-proof/*.log
+          retention-days: 7
+          if-no-files-found: error
