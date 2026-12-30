@@ -105,7 +105,7 @@ async function main(){
      return {info}
    },label)
  }
- async function clickFile(label,expected){
+ async function clickFile(label,expected,expectedDirectory){
    const row=await waitFor(async()=>{const v=await findVisibleRow(label);return v.x!=null?v:null},20000)
    record('terminal-link-row-'+label,row??await findVisibleRow(label))
    if(!row){record('probe-skipped','Actual visible terminal row could not be located, no navigation result claimed');return null}
@@ -116,19 +116,23 @@ async function main(){
    await delay(750)
    await page.keyboard.down('Control')
    try{await page.mouse.click(row.x,row.y)}finally{await page.keyboard.up('Control')}
-   const editor=await waitFor(async()=>page.evaluate(()=>{
+   const readEditor=async()=>page.evaluate(()=>{
       const editor=[...document.querySelectorAll('.monaco-editor,.cm-editor')].filter(e=>e.getBoundingClientRect().width&&e.getBoundingClientRect().height)
-      const strings=editor.map(e=>e.innerText)
+      const strings=editor.map(e=>({text:e.innerText,view:e.querySelector('.view-lines,.cm-content')?.textContent??'',aria:e.getAttribute('aria-label')}))
       const body=document.body.innerText
-      return strings.length?{strings,body:body.slice(-4000)}:body.includes('ROOT_WORKTREE_MARKER')||body.includes('NESTED_WORKTREE_MARKER')?{strings:[],body:body.slice(-4000)}:null
-   }),15000)
-   const result={expected,editor,body:(await page.locator('body').innerText()).slice(-4000)}
+      const tabs=[...document.querySelectorAll('[role=tab], [data-editor-tab-id], [data-tab-id], [title]')].filter(e=>e.getBoundingClientRect().width&&e.getBoundingClientRect().height).map(e=>({title:e.getAttribute('title'),role:e.getAttribute('role'),selected:e.getAttribute('aria-selected'),text:e.innerText?.slice(0,160)})).filter(e=>e.title?.includes('probe.txt')||e.text?.includes('probe.txt'))
+      return {strings,body:body.slice(-4000),tabs}
+   })
+   const editor=await waitFor(async()=>{const v=await readEditor();return JSON.stringify(v.strings).includes(expected)||v.body.includes(expectedDirectory+'/\nprobe.txt')?v:null},18000)??await readEditor()
+   await delay(1000)
+   const settled=await readEditor()
+   const result={expected,expectedDirectory,editor,settled,body:(await page.locator('body').innerText()).slice(-4000)}
    record('terminal-link-result-'+label,result)
    return result
  }
  await send(a,"printf '%s:%s\\n' probe.txt 1")
- const control=await clickFile('probe.txt:1','ROOT_WORKTREE_MARKER')
- if(!control||!JSON.stringify(control.editor??control.body).includes('ROOT_WORKTREE_MARKER')){record('probe-skipped','Root control did not verify file navigation');return}
+ const control=await clickFile('probe.txt:1','ROOT_WORKTREE_MARKER',child)
+ if(!control||!JSON.stringify(control.settled.strings).includes('ROOT_WORKTREE_MARKER')&&!control.settled.body.includes(child+'/\nprobe.txt')){record('probe-skipped','Root control did not verify file navigation');return}
  // Reactivate the same actual shell. Normal cd and prompt output, no fabricated OSC or state mutation.
  await cli(['terminal','switch','--terminal',a,'--json'],child)
  await send(a,"cd nested; pwd")
@@ -136,8 +140,8 @@ async function main(){
  record('actual-shell-cwd',pwd)
  if(!pwd){record('probe-skipped','Normal cd was not confirmed via actual shell pwd');return}
  await send(a,"printf '%s:%s\\n' probe.txt 2")
- const nested=await clickFile('probe.txt:2','NESTED_WORKTREE_MARKER')
- if(nested&&JSON.stringify(nested.editor??nested.body).includes('NESTED_WORKTREE_MARKER'))record('terminal-file-link-result','Nested relative-file navigation correct')
+ const nested=await clickFile('probe.txt:2','NESTED_WORKTREE_MARKER',join(child,'nested'))
+ if(nested&&(JSON.stringify(nested.settled.strings).includes('NESTED_WORKTREE_MARKER')||nested.settled.body.includes(join(child,'nested')+'/\nprobe.txt')))record('terminal-file-link-result','Nested relative-file navigation correct')
  else if(nested)record('potential-relative-cwd-navigation','Link click did not display expected nested content; inspect editor route, root control, and main source before issue.')
 
 }
