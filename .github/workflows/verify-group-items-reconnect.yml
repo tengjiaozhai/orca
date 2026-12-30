@@ -1,0 +1,111 @@
+name: Verify mobile group Items reconnect (real page and encrypted link)
+on:
+  push:
+    branches: [verify/group-items-reconnect-94310]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 28dc9ff78a10fbbecf7e3982db354d5031bbc70e
+      HEAD_COMMIT: e82b243c91161310f84e712290699bdaded224f2
+      PRODUCTION: mobile/src/bots/MobileBotGroupItems.tsx
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact production commit and isolate validation harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$HEAD_COMMIT"
+          printf '%s\n' '.github/verification/group-items-reconnect.mjs' '.github/workflows/verify-group-items-reconnect.yml' | sort > "$RUNNER_TEMP/expected-validation"
+          git diff --name-only "$HEAD_COMMIT" HEAD | sort > "$RUNNER_TEMP/actual-validation"
+          diff -u "$RUNNER_TEMP/expected-validation" "$RUNNER_TEMP/actual-validation"
+          mkdir -p "$RUNNER_TEMP/group-items"
+          cp .github/verification/group-items-reconnect.mjs "$RUNNER_TEMP/group-items/live-reconnect.mjs"
+          git checkout --detach "$HEAD_COMMIT"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^{tree})" = d89255406a341db6c844a408cf4b4099d1f3ec7d
+          test "$(git diff --name-only "$BASE" HEAD)" = "$PRODUCTION"
+          git diff --check "$BASE" HEAD
+          git diff --exit-code
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Use real Chromium installed on hosted runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null; then
+            browser="$(command -v google-chrome)"
+            "$browser" --version
+            echo "ORCA_BROWSER_EXECUTABLE=$browser" >> "$GITHUB_ENV"
+          elif command -v chromium >/dev/null; then
+            browser="$(command -v chromium)"
+            "$browser" --version
+            echo "ORCA_BROWSER_EXECUTABLE=$browser" >> "$GITHUB_ENV"
+          else
+            node node_modules/playwright-core/cli.js install chromium --only-shell
+          fi
+      - name: Actual baseline group room and encrypted socket outage
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'git restore --source="$HEAD_COMMIT" -- "$PRODUCTION"' EXIT
+          git restore --source="$BASE" -- "$PRODUCTION"
+          test "$(git hash-object "$PRODUCTION")" = "$(git rev-parse "$BASE:$PRODUCTION")"
+          export ORCA_REPO="$GITHUB_WORKSPACE" ORCA_PROOF_DIR="$RUNNER_TEMP/group-items"
+          timeout 240s node --input-type=module -e "import {buildMobileWebAppBundle} from './config/scripts/build/mobile-web-app/build-mobile-web-app-bundle.mjs'; const b=await buildMobileWebAppBundle({outDir:process.env.ORCA_PROOF_DIR+'/before-bundle'}); console.log(JSON.stringify({buildId:b.manifest.buildId,fullRoutes:b.routeKeys.length}));" | tee "$ORCA_PROOF_DIR/before-build.log"
+          timeout 180s node "$ORCA_PROOF_DIR/live-reconnect.mjs" before 2>&1 | tee "$ORCA_PROOF_DIR/before-run.log"
+          grep -F 'PASS loaded rows, loss, reconnect and enabled item navigation before' "$ORCA_PROOF_DIR/before-run.log"
+          grep -F 'PASS initial no-row offline and recovery before' "$ORCA_PROOF_DIR/before-run.log"
+      - name: Fixed real mobile page retains disabled rows and reconnects
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          test "$(git hash-object "$PRODUCTION")" = "$(git rev-parse "$HEAD_COMMIT:$PRODUCTION")"
+          export ORCA_REPO="$GITHUB_WORKSPACE" ORCA_PROOF_DIR="$RUNNER_TEMP/group-items"
+          timeout 240s node --input-type=module -e "import {buildMobileWebAppBundle} from './config/scripts/build/mobile-web-app/build-mobile-web-app-bundle.mjs'; const b=await buildMobileWebAppBundle({outDir:process.env.ORCA_PROOF_DIR+'/after-bundle'}); console.log(JSON.stringify({buildId:b.manifest.buildId,fullRoutes:b.routeKeys.length}));" | tee "$ORCA_PROOF_DIR/after-build.log"
+          timeout 180s node "$ORCA_PROOF_DIR/live-reconnect.mjs" after 2>&1 | tee "$ORCA_PROOF_DIR/after-run.log"
+          grep -F 'PASS loaded rows, loss, reconnect and enabled item navigation after' "$ORCA_PROOF_DIR/after-run.log"
+          grep -F 'PASS initial no-row offline and recovery after' "$ORCA_PROOF_DIR/after-run.log"
+          for phase in before after; do
+            for state in connected disconnected reconnected initial-offline; do
+              test -s "$ORCA_PROOF_DIR/$phase-$state.png"
+            done
+            test -s "$ORCA_PROOF_DIR/$phase-transport-trace.json"
+          done
+      - name: Official changed-check gate on the exact production commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          test "$(git rev-parse HEAD)" = "$HEAD_COMMIT"
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/group-items/changed-check.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: group-items-94310-real-web-proof
+          path: |
+            ${{ runner.temp }}/group-items/*.png
+            ${{ runner.temp }}/group-items/*.log
+            ${{ runner.temp }}/group-items/*-transport-trace.json
+          retention-days: 7
+          if-no-files-found: error
