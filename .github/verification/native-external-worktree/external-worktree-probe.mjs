@@ -78,12 +78,33 @@ async function main(){
  const repoList=async()=>cli(['worktree','list','--repo','id:'+entry.id,'--json'],testRepo)
  const listEntry=(value,path)=>findMatching(value,x=>typeof x.id==='string'&&typeof x.path==='string'&&resolve(x.path)===path)
  await repoList()
- // Normal switch from Threads to Workspaces in the left rail if required.
+ // The first-run picker selects the workspace arrangement. The left rail Workspaces button
+ // toggles sidebar visibility, not arrangement, so never click it blindly.
+ const workspaceRadio=page.getByRole('radio',{name:/Workspaces.*Agents grouped by git worktree/i})
  const done=page.getByRole('button',{name:'Done',exact:true})
- if(await done.isVisible().catch(()=>false))await done.click()
- const projects=page.getByRole('button',{name:'Workspaces',exact:true})
- if(await projects.isVisible().catch(()=>false))await projects.click()
+ if(await workspaceRadio.isVisible().catch(()=>false)){
+   await workspaceRadio.click()
+   if(await done.isVisible().catch(()=>false))await done.click()
+ }
+ const sidebar=page.locator('[data-worktree-sidebar-container]:visible').first()
+ if(!await sidebar.isVisible().catch(()=>false)){
+   const options=page.getByRole('button',{name:'Thread options',exact:true})
+   if(await options.isVisible().catch(()=>false)){
+     await options.click()
+     const show=page.getByRole('menuitem',{name:'Show',exact:true})
+     if(await show.isVisible().catch(()=>false)){
+       await show.hover()
+       const workspaces=page.getByRole('menuitemradio',{name:'Workspaces',exact:true})
+       if(await workspaces.isVisible().catch(()=>false))await workspaces.click()
+       else { const fallback=page.getByRole('menuitem',{name:'Workspaces',exact:true});if(await fallback.isVisible().catch(()=>false))await fallback.click() }
+     }
+   }
+ }
+ const selected=await cli(['worktree','activate','--worktree','path:'+testRepo,'--json'],testRepo)
+ const mainVisible=!!await waitFor(async()=>await sidebar.isVisible()&&((await sidebar.innerText()).includes('main')||await sidebar.getByRole('button',{name:/project.*main/i}).count()>0),20000)
+ record('workspace-sidebar-control',{mainVisible,activated:selected?.ok??false,body:await sidebar.innerText({timeout:1000}).catch(()=>null)})
  await snapshot('04-project-external-discovery')
+ if(!mainVisible)return
  const card=page.getByRole('button',{name:/Review \d+ hidden worktrees? in project/i}).first()
  const discovered=!!await waitFor(async()=>await card.isVisible(),25000)
  record('hidden-worktree-card',{discovered,body:(await page.locator('body').innerText()).slice(0,5000)})
