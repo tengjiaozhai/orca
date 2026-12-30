@@ -1,0 +1,133 @@
+name: Isolated multi-repo ASCII member collision verification
+
+on:
+  push:
+    branches: [verify/ascii-member-collision]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      LC_ALL: C
+      CI: 'true'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Resolve exact commits and remove verification-only files
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/ascii-member-collision-evidence"
+          mkdir -p "$evidence"
+          cp .github/orca-verification/ascii-member-collision-proof.cjs "$RUNNER_TEMP/ascii-member-collision-proof.cjs"
+          candidate="$(git rev-parse HEAD^)"
+          base="$(git rev-parse "$candidate^")"
+          test "$base" = c5c172e05bcd970c56dd5c9294e4990e1112a4b5
+          actual="$(git diff --name-only "$base" "$candidate" | sort)"
+          expected="$(printf '%s\n' src/main/runtime/workspaces/task-folder/member-folder-names.ts src/main/runtime/workspaces/task-folder/project-worktree-companion-members.test.ts | sort)"
+          test "$actual" = "$expected"
+          printf 'BASE_SHA=%s\nCANDIDATE_SHA=%s\nEVIDENCE=%s\n' "$base" "$candidate" "$evidence" >> "$GITHUB_ENV"
+          printf 'baseline=%s\ncandidate=%s\nverification=%s\n' "$base" "$candidate" "$(git rev-parse HEAD)" | tee "$evidence/commits.txt"
+          git diff "$base" "$candidate" > "$evidence/candidate.patch"
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+          test ! -e .github/orca-verification/ascii-member-collision-proof.cjs
+
+      - name: Install pinned toolchain and repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          native-runtime: node
+          persist-native-cache: 'false'
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+
+      - name: Install mobile workspace dependencies for shared-code checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 6m pnpm -C mobile install --frozen-lockfile --ignore-scripts
+          git diff --exit-code -- package.json pnpm-lock.yaml mobile/package.json mobile/pnpm-lock.yaml
+          test -z "$(git status --porcelain)"
+
+      - name: Reproduce actual Git worktree creation failure on exact baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASE_SHA"
+          test -z "$(git status --porcelain)"
+          set +e
+          timeout 90s node --import tsx "$RUNNER_TEMP/ascii-member-collision-proof.cjs" 2>&1 | tee "$EVIDENCE/before-caller.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          node --input-type=module -e 'import {readFileSync} from "node:fs"; import assert from "node:assert/strict"; const cases=JSON.parse(readFileSync(process.env.EVIDENCE+"/before-caller.log","utf8")); assert.equal(cases.length,5); assert.deepEqual(cases.filter(c=>!c.pass).map(c=>c.name),["same legal 255-byte ASCII repository names"]); assert.deepEqual(cases[0].segmentBytes,[255,257]); assert.match(cases[0].error,/File name too long/);'
+          testfile=src/main/runtime/workspaces/task-folder/project-worktree-companion-members.test.ts
+          git show "$CANDIDATE_SHA:$testfile" > "$testfile"
+          set +e
+          timeout 5m pnpm test "$testfile" --maxWorkers=2 -t 'keeps a legal ASCII member basename' 2>&1 | tee "$EVIDENCE/baseline-test.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -F '1 failed' "$EVIDENCE/baseline-test.log"
+          grep -F 'keeps a legal ASCII member basename' "$EVIDENCE/baseline-test.log"
+          grep -F 'Received' "$EVIDENCE/baseline-test.log"
+          git restore -- "$testfile"
+          test -z "$(git status --porcelain)"
+          git checkout --detach "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+
+      - name: Verify actual Git worktree materialization and persisted records
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 90s node --import tsx "$RUNNER_TEMP/ascii-member-collision-proof.cjs" 2>&1 | tee "$EVIDENCE/after-caller.log"
+          node --input-type=module -e 'import {readFileSync} from "node:fs"; import assert from "node:assert/strict"; const cases=JSON.parse(readFileSync(process.env.EVIDENCE+"/after-caller.log","utf8")); assert.equal(cases.length,5); assert.ok(cases.every(c=>c.pass)); assert.deepEqual(cases[0].segmentBytes,[255,242]); assert.deepEqual(cases[1].segmentBytes,[253,255]);'
+          timeout 5m pnpm test src/main/runtime/workspaces/task-folder/project-worktree-companion-members.test.ts --maxWorkers=2 2>&1 | tee "$EVIDENCE/after-test.log"
+          grep -F '13 passed' "$EVIDENCE/after-test.log"
+          test -z "$(git status --porcelain)"
+
+      - name: Official changed-code preflight on clean candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          timeout 25m pnpm check:changed --base="$BASE_SHA" --force --maxWorkers=2 2>&1 | tee "$EVIDENCE/check-changed.log"
+          test -z "$(git status --porcelain)"
+
+      - name: Summarize actual Git materialization before and after
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## Real multi-repo worktree materialization'
+            echo 'Synthetic real Git repositories on Linux, with actual worktree creation and persisted task-folder record. Four controls stay unchanged.'
+            for label in before after; do
+              echo "### $label"
+              echo '<pre>'
+              cat "$EVIDENCE/$label-caller.log" 2>/dev/null || true
+              echo '</pre>'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ascii-member-collision-verification-evidence
+          path: ${{ runner.temp }}/ascii-member-collision-evidence
+          if-no-files-found: warn
+          retention-days: 7
