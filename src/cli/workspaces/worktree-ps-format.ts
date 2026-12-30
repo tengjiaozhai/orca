@@ -7,6 +7,7 @@ import type {
 } from '../../shared/worktree/catalog/runtime-worktree-contracts'
 import type { BotRosterEntry } from '../../shared/bot-roster'
 import { sliceAtCodeUnitLimit } from '../../shared/text/surrogate-safe-text-slice'
+import { parseWorkspaceKey } from '#shared/workspace/identity/workspace-scope'
 import {
   formatListingHostScope,
   type WithAnnotatedHostScope
@@ -149,12 +150,15 @@ function lineageLines(row: RuntimeWorktreePsSummary, names: ReadonlyMap<string, 
     (row.crossStoreParent
       ? `${row.crossStoreParent.parent.workspaceKey} on another machine`
       : undefined)
+  const historicalParent =
+    !row.parentWorktreeId &&
+    parseWorkspaceKey(row.workspaceLineage?.parentWorkspaceKey ?? '')?.type === 'worktree'
   const children = row.childWorktreeIds ?? []
   const named = children.flatMap((id) => names.get(id) ?? []).slice(0, CHILDREN_NAMED)
   const more = children.length - named.length
   const list = named.length ? `: ${named.join(', ')}${more ? ` and ${more} more` : ''}` : ''
   return [
-    ...(parent ? [`under ${parent}`] : []),
+    ...(parent ? [`${historicalParent ? 'formerly under' : 'under'} ${parent}`] : []),
     ...(children.length
       ? [`started ${children.length} ${children.length === 1 ? 'workspace' : 'workspaces'}${list}`]
       : [])
