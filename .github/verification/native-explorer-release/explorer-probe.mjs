@@ -93,7 +93,7 @@ async function main(){
  async function rename(oldName,newName){
    await row(oldName).click({button:'right'})
    await snapshot('rename-menu-'+oldName)
-   const item=page.getByRole('menuitem',{name:/^Rename$/})
+   const item=page.getByRole('menuitem',{name:/^Rename\b/})
    await item.click({timeout:5000})
    const field=page.locator('input:focus').first()
    const val=await field.inputValue({timeout:5000})
