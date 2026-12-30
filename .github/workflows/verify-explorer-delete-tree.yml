@@ -1,0 +1,98 @@
+name: Verify Explorer Unicode deletion roots (isolated)
+on:
+  push:
+    branches: [verify/explorer-delete-tree]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      CI: 'true'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      BASE: '746e4b5b635992faa487b0ca4ed8ad0b77e59114'
+      FIX: 'src/renderer/src/components/right-sidebar/file-explorer/mutations/file-explorer-batch-deletion.ts'
+      TEST: 'src/renderer/src/components/right-sidebar/file-explorer/mutations/file-explorer-batch-deletion.test.ts'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Isolate exact source-only production parent
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/explorer-delete-tree-evidence"
+          mkdir -p "$evidence"
+          cp .github/orca-verification/explorer-delete-tree-proof.mts "$RUNNER_TEMP/probe.mts"
+          candidate="$(git rev-parse HEAD^)"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          test "$(git diff --name-only "$BASE" "$candidate" | sort)" = "$(printf '%s\n' "$FIX" "$TEST" | sort)"
+          test "$(git rev-parse "$BASE:$FIX")" = f6759ec9989ec9160b5f972d5e443663d052c44f
+          test "$(git rev-parse "$candidate:$FIX")" = 82c6b487aec0be8e7c74ac2fadd72990cf942ad5
+          test "$(git rev-parse "$candidate:$TEST")" = 1912a85dcd68d2e4435128b851dab82968e597af
+          git diff --check "$BASE" "$candidate"
+          printf 'CANDIDATE=%s\nEVIDENCE=%s\n' "$candidate" "$evidence" >> "$GITHUB_ENV"
+          printf 'baseline=%s\ncandidate=%s\nverification=%s\n' "$BASE" "$candidate" "$(git rev-parse HEAD)" | tee "$evidence/commits.txt"
+          git diff "$BASE" "$candidate" > "$evidence/candidate.patch"
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+      - name: Reproduce actual Explorer row and batch-delete behavior on base
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASE"
+          test -z "$(git status --porcelain)"
+          set +e
+          timeout 30s bun "$RUNNER_TEMP/probe.mts" 2>&1 | tee "$EVIDENCE/before.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -F '"both":0' "$EVIDENCE/before.log"
+          grep -F '"left":[true,true]' "$EVIDENCE/before.log"
+          git show "$CANDIDATE:$TEST" > "$TEST"
+          set +e
+          timeout 2m node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$TEST" --maxWorkers=2 2>&1 | tee "$EVIDENCE/baseline-test.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 1
+          grep -F 'keeps distinct POSIX Unicode-spelling siblings as deletion roots' "$EVIDENCE/baseline-test.log"
+          grep -F '1 failed' "$EVIDENCE/baseline-test.log"
+          rm "$TEST"
+          test -z "$(git status --porcelain)"
+          git checkout --detach "$CANDIDATE"
+      - name: Verify actual fixed Explorer selection and owning regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          timeout 30s bun "$RUNNER_TEMP/probe.mts" 2>&1 | tee "$EVIDENCE/after.log"
+          timeout 2m node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$TEST" --maxWorkers=2 2>&1 | tee "$EVIDENCE/fixed-test.log"
+      - name: Official changed-code gate on exact source-only candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -z "$(git status --porcelain)"
+          timeout 32m pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$EVIDENCE/check-changed.log"
+          test -z "$(git status --porcelain)"
+      - name: Upload synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: explorer-delete-tree-evidence
+          path: ${{ runner.temp }}/explorer-delete-tree-evidence
+          retention-days: 3
