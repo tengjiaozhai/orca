@@ -1,0 +1,58 @@
+{
+  "check_runs": [
+    {
+      "id": 163274887813,
+      "name": "real WSL terminal",
+      "status": "completed",
+      "conclusion": "skipped",
+      "head_sha": "6bf021912e3004b024ee19ba27b7155e98b9da49",
+      "html_url": "https://github.com/stablyai/orca/actions/runs/52753100447/job/163274887813",
+      "details_url": "https://github.com/stablyai/orca/actions/runs/52753100447/job/163274887813",
+      "started_at": "2026-12-30T12:47:49Z",
+      "completed_at": "2026-12-30T12:47:49Z",
+      "output": {
+        "title": null,
+        "summary": null,
+        "text": null,
+        "annotations_count": 0,
+        "annotations_url": "https://api.github.com/repos/stablyai/orca/check-runs/163274887813/annotations"
+      }
+    },
+    {
+      "id": 163274887029,
+      "name": "test / tests node 24 26/40",
+      "status": "in_progress",
+      "conclusion": null,
+      "head_sha": "6bf021912e3004b024ee19ba27b7155e98b9da49",
+      "html_url": "https://github.com/stablyai/orca/actions/runs/52753100447/job/163274887029",
+      "details_url": "https://github.com/stablyai/orca/actions/runs/52753100447/job/163274887029",
+      "started_at": "2026-12-30T12:47:54Z",
+      "completed_at": null,
+      "output": {
+        "title": null,
+        "summary": null,
+        "text": null,
+        "annotations_count": 0,
+        "annotations_url": "https://api.github.com/repos/stablyai/orca/check-runs/163274887029/annotations"
+      }
+    },
+    {
+      "id": 163274726215,
+      "name": "detect changes and check repository guards",
+      "status": "completed",
+      "conclusion": "success",
+      "head_sha": "6bf021912e3004b024ee19ba27b7155e98b9da49",
+      "html_url": "https://github.com/stablyai/orca/actions/runs/52753100447/job/163274726215",
+      "details_url": "https://github.com/stablyai/orca/actions/runs/52753100447/job/163274726215",
+      "started_at": "2026-12-30T12:47:37Z",
+      "completed_at": "2026-12-30T12:47:49Z",
+      "output": {
+        "title": null,
+        "summary": null,
+        "text": null,
+        "annotations_count": 0,
+        "annotations_url": "https://api.github.com/repos/stablyai/orca/check-runs/163274726215/annotations"
+      }
+    }
+  ]
+}

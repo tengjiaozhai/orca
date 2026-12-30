@@ -1,0 +1,93 @@
+name: Verify GitHub check detail normalization (temporary)
+on:
+  push:
+    branches: [verify/check-details-95861]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: b1f72752dea1cfe3e39511a483aa9544a110471f
+      PROD: 4bd86edf5621d8b75ac083560c2ec9216cc8b275
+      TREE: 8118f828d9cc738abc9dfa82979943a9d1367ef7
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Isolate source-only production commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PROD"
+          test "$(git rev-parse "$PROD^")" = "$BASE"
+          test "$(git rev-parse "$PROD^{tree}")" = "$TREE"
+          proof="$RUNNER_TEMP/check-details-proof"
+          mkdir -p "$proof"
+          cp .github/verification/check-details-95861/* "$proof/"
+          git checkout --detach "$PROD"
+          git diff --check "$BASE" "$PROD"
+          test -z "$(git status --porcelain)"
+          test "$(git diff --name-only "$BASE" "$PROD" | wc -l)" -eq 2
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - name: Official changed checks
+        run: |
+          set -euo pipefail
+          pnpm check:changed --base="$BASE" 2>&1 | tee "$RUNNER_TEMP/check-details-proof/check-changed.log"
+      - name: Replay real PR REST results
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/check-details-proof"
+          mkdir -p ../orca-check-details-95861-evidence
+          cp "$proof/real-head-checks.json" ../orca-check-details-95861-evidence/
+          live=src/main/github/client/check/get-pr-check-details-live-proof.test.ts
+          git checkout --detach "$BASE"
+          cp "$proof/get-pr-check-details-live-proof.test.ts" "$live"
+          if PROOF_PHASE=before pnpm test "$live" --maxWorkers=1 > "$proof/before-live.log" 2>&1; then
+            echo "Regression did not reproduce on base" && exit 1
+          fi
+          grep -q "expected null to be 'pending'" "$proof/before-live.log"
+          rm "$live"
+          git checkout --detach "$PROD"
+          cp "$proof/get-pr-check-details-live-proof.test.ts" "$live"
+          PROOF_PHASE=after pnpm test "$live" --maxWorkers=1 2>&1 | tee "$proof/after-live.log"
+          rm "$live"
+          cp ../orca-check-details-95861-evidence/*-live.json "$proof/"
+      - name: Actual check detail panel before and after
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/check-details-proof"
+          fixture=src/renderer/src/components/editor/check-details/panel/CheckDetailsNormalizationProof.fixture.tsx
+          if command -v google-chrome >/dev/null; then export ORCA_FIXTURES_BROWSER="$(command -v google-chrome)"; elif command -v chromium >/dev/null; then export ORCA_FIXTURES_BROWSER="$(command -v chromium)"; else pnpm exec playwright install --with-deps chromium --only-shell; fi
+          cp "$proof/CheckDetailsNormalizationProof.fixture.tsx" "$fixture"
+          mkdir -p src/renderer/public
+          test ! -e src/renderer/public/favicon.ico
+          cp resources/build/icon.ico src/renderer/public/favicon.ico
+          trap 'rm -f "$fixture" src/renderer/public/favicon.ico' EXIT
+          pnpm fixtures:shot '*CheckDetailsNormalizationProof:*' --once --theme both --out "$proof/screenshots" 2>&1 | tee "$proof/fixture.log"
+          test "$(find "$proof/screenshots" -name '*.png' | wc -l)" -eq 8
+          rm "$fixture" src/renderer/public/favicon.ico
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: check-details-95861-proof
+          path: |
+            ${{ runner.temp }}/check-details-proof/**/*.png
+            ${{ runner.temp }}/check-details-proof/*.log
+            ${{ runner.temp }}/check-details-proof/*-live.json
+          retention-days: 7
+          if-no-files-found: error
