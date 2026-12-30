@@ -43,6 +43,7 @@ jobs:
           cache-pnpm-store: 'false'
           cache-pnpm-verification: 'false'
           persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
       - name: Use Git LFS and headless Chromium
         shell: bash
         run: |
@@ -69,6 +70,14 @@ jobs:
           TSX_TSCONFIG_PATH=tsconfig.json timeout 60s node --import tsx "$script" "$proof" after | tee "$proof/after.log"
           rm -f "$script"
           test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Official changed-source preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCTION"
+          test "$(git rev-parse HEAD^{tree})" = "$(cat "$RUNNER_TEMP/lfs-pdf-proof/production-tree")"
+          git diff --exit-code
+          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/lfs-pdf-proof/changed-check.log"
       - name: Render official desktop viewer using actual Git diff outputs
         shell: bash
         run: |
@@ -85,18 +94,22 @@ jobs:
           pathlib.Path(sys.argv[2]).write_text(json.dumps({state:json.loads((p/(state+'.json')).read_text()) for state in ('before','after')}))
           PY
           trap 'rm -f "$fixture" "$data"' EXIT
-          timeout 420s pnpm fixtures:shot --once editor/diff/large-files/LfsPdfProof --theme light --out "$proof/screenshots" 2>&1 | tee "$proof/fixture.log"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$proof/node_modules"
+          timeout 420s node_modules/.bin/vite --config config/vite.fixtures.config.ts --host 127.0.0.1 --port 48729 --strictPort > "$proof/vite.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; rm -f "$fixture" "$data"' EXIT
+          for i in $(seq 1 120); do
+            curl -fs http://127.0.0.1:48729/fixtures.html >/dev/null && break
+            if ! kill -0 "$server" 2>/dev/null; then cat "$proof/vite.log"; exit 1; fi
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:48729/fixtures.html >/dev/null
+          (cd "$proof" && timeout 320s xvfb-run -a -s '-screen 0 1440x900x24' node screenshot.mjs "$proof/screenshots") | tee "$proof/fixture.log"
+          kill "$server" 2>/dev/null || true
+          wait "$server" 2>/dev/null || true
           test "$(find "$proof/screenshots" -type f -name '*.png' | wc -l)" -eq 4
           rm -f "$fixture" "$data"
           test -z "$(git status --porcelain --untracked-files=all)"
-      - name: Official changed-source preflight
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$PRODUCTION"
-          test "$(git rev-parse HEAD^{tree})" = "$(cat "$RUNNER_TEMP/lfs-pdf-proof/production-tree")"
-          git diff --exit-code
-          pnpm check:changed --base="$BASE" --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/lfs-pdf-proof/changed-check.log"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -104,5 +117,6 @@ jobs:
           path: |
             ${{ runner.temp }}/lfs-pdf-proof/screenshots/**/*.png
             ${{ runner.temp }}/lfs-pdf-proof/*.log
+            ${{ runner.temp }}/lfs-pdf-proof/render-proof.json
           retention-days: 7
           if-no-files-found: error
