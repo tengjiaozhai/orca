@@ -72,53 +72,43 @@ async function main(){
  const child=paths.find(p=>resolve(p)!==testRepo)
  if(!created||!child||!existsSync(join(child,'probe.txt'))){record('workspace-not-created','Expected real second Git worktree missing.');return}
  await cli(['worktree','list','--repo','id:'+entry.id,'--json'])
- // Two ordinary local development pages, no outbound traffic or private browser data.
+ // Normal app testing with two isolated browser profiles and a local-only demo site.
  const actions=[]
  server=createServer((req,res)=>{
-  const u=new URL(req.url,'http://127.0.0.1');const bucket=u.pathname.startsWith('/b')?'B':'A';
-  if(req.method==='POST'){let body='';req.on('data',v=>body+=v);req.on('end',()=>{actions.push({path:u.pathname,body});res.writeHead(303,{Location:u.pathname+'?saved=1'});res.end()});return}
-  res.setHeader('Content-Type','text/html; charset=utf-8');
-  res.end('<!doctype html><title>Local project '+bucket+'</title><main><h1>Task '+bucket+'</h1><p>'+u.pathname+'</p><form method="post"><label>Note <input name="note" id="note"></label><button type="submit">Save note</button></form><a href="/'+bucket.toLowerCase()+'/details">Details</a><a href="/'+bucket.toLowerCase()+'#section">Section</a><button id="change" onclick="document.getElementById(\'message\').textContent=\'Message changed\'">Update message</button><p id="message">Original message</p></main>')
+  const u=new URL(req.url,'http://127.0.0.1');
+  if(u.pathname==='/login'){const account=u.searchParams.get('account');if(!['alpha','beta'].includes(account)){res.writeHead(400);res.end();return}res.setHeader('Set-Cookie','demo_auth='+account+'; Path=/; SameSite=Lax');res.writeHead(303,{Location:'/account'});res.end();return}
+  if(u.pathname==='/logout'){res.setHeader('Set-Cookie','demo_auth=; Max-Age=0; Path=/');res.writeHead(303,{Location:'/account'});res.end();return}
+  const account=(req.headers.cookie??'').match(/(?:^|; )demo_auth=(alpha|beta)(?:;|$)/)?.[1]??'signed-out';actions.push({path:u.pathname,account});
+  res.setHeader('Content-Type','text/html; charset=utf-8');res.end('<!doctype html><title>Profile demo</title><main><h1>Account '+account+'</h1><a href="/login?account=alpha">Sign in as alpha demo</a><a href="/login?account=beta">Sign in as beta demo</a><a href="/logout">Sign out demo</a></main>')
  });
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)})
- const origin='http://127.0.0.1:'+server.address().port;const A=origin+'/a',B=origin+'/b';
- await cli(['worktree','activate','--worktree','path:'+child,'--json'])
- const createdA=await cli(['browser','tab','create','--url',A,'--worktree','path:'+child,'--focus','--json'],child);
- const pageA=createdA?.result?.browserPageId??createdA?.result?.tab?.browserPageId;
- if(!pageA){record('browser-not-ready','Actual CLI tab create did not return a page ID');return}
- const snap=(id,more=[])=>cli(['browser','snapshot','--page',id,...more,'--json'],child);
- const sa=await snap(pageA); record('browser-a-load',{pageA,result:sa?.result});
- const createdB=await cli(['browser','tab','create','--url',B,'--worktree','path:'+testRepo,'--json'],testRepo);
- const pageB=createdB?.result?.browserPageId??createdB?.result?.tab?.browserPageId;
- if(!pageB||pageA===pageB){record('browser-b-not-ready','Separate native browser page not established');return}
- const sb=await snap(pageB);record('browser-b-load',{pageB,result:sb?.result});
- const command=(args,id)=>cli(['browser',...args,'--page',id,'--json'],child);
- const action=(args,id,expected)=>cli(['browser',...args,'--page',id,'--expect-url',expected,'--json'],child);
- await command(['wait','--text','Task A'],pageA);await command(['wait','--text','Task B'],pageB);
- const guardedWrong=await action(['fill','--selector','#note','--value','WRONG_PAGE'],pageB,A)
- const bValue1=await command(['eval','--expression','document.querySelector("#note").value'],pageB)
- const filled=await action(['fill','--selector','#note','--value','alpha note'],pageA,A)
- const aValue=await command(['eval','--expression','document.querySelector("#note").value'],pageA)
- const bValue2=await command(['eval','--expression','document.querySelector("#note").value'],pageB)
- record('cross-workspace-guard',{guardedWrong,filled,aValue,bValue1,bValue2,actions})
- if(!filled?.ok){record('browser-actions-not-ready','No actual successful fill control.');return}
- await action(['click','--selector','button[type=submit]'],pageA,A)
- await waitFor(async()=>actions.length===1,12000)
- record('native-form-posts',{actions})
- const after=await snap(pageA);record('after-submit',{result:after?.result});
- await command(['goto','--url',A],pageA)
- await command(['wait','--text','Task A'],pageA)
- await snap(pageA,['--interactive','--delta'])
- await command(['click','--selector','#change'],pageA)
- const delta=await snap(pageA,['--delta']);const changed=await command(['eval','--expression','document.querySelector("#message").textContent'],pageA)
- record('native-delta-after-dom-change',{delta,changed});
- await command(['click','--selector','a[href="/a/details"]'],pageA)
- await command(['wait','--url','/a/details'],pageA)
- const detail=await snap(pageA)
- await command(['back'],pageA);await command(['wait','--url','/a'],pageA);const back=await snap(pageA)
- await command(['forward'],pageA);await command(['wait','--url','/a/details'],pageA);const forward=await snap(pageA)
- record('native-navigation',{detail:detail?.result,back:back?.result,forward:forward?.result})
- await snapshot('04-browser-two-workspaces')
+ const origin='http://127.0.0.1:'+server.address().port;const account=origin+'/account';
+ const call=args=>cli(['browser',...args,'--json'],child)
+ const profileId=r=>r?.result?.profileId??r?.result?.profile?.id??r?.result?.id
+ const p1=await call(['tab','profile','create','--label','Isolated alpha demo','--scope','isolated'])
+ const p2=await call(['tab','profile','create','--label','Isolated beta demo','--scope','isolated'])
+ const a=profileId(p1),b=profileId(p2);record('profile-create',{a,b});
+ if(!a||!b||a===b){record('profile-not-ready','No distinct actual profile IDs');return}
+ const open=async(profile,cwd)=>cli(['browser','tab','create','--url',account,'--profile',profile,'--worktree','path:'+cwd,'--json'],cwd)
+ const id=x=>x?.result?.browserPageId??x?.result?.tab?.browserPageId
+ const pageA=id(await open(a,child));const pageB=id(await open(b,testRepo));if(!pageA||!pageB||pageA===pageB){record('profile-tabs-not-ready','No distinct real tabs');return}
+ const act=(id,args)=>call([...args,'--page',id])
+ const state=async(id)=>{await act(id,['wait','--selector','h1']);return await act(id,['eval','--expression','document.querySelector("h1").textContent'])}
+ const initialA=await state(pageA),initialB=await state(pageB);record('isolated-initial',{initialA,initialB})
+ if(initialA?.result?.value!=='Account signed-out'||initialB?.result?.value!=='Account signed-out'){record('profile-not-ready','initial signed-out controls not proven');return}
+ await act(pageA,['click','--selector','a[href="/login?account=alpha"]']);await act(pageA,['wait','--text','Account alpha'])
+ const alphaA=await state(pageA);await act(pageB,['reload']);const untouchedB=await state(pageB);record('alpha-profile-signin-control',{alphaA,untouchedB})
+ await act(pageB,['click','--selector','a[href="/login?account=beta"]']);await act(pageB,['wait','--text','Account beta'])
+ const betaB=await state(pageB);await act(pageA,['reload']);const stillA=await state(pageA);record('beta-profile-signin-control',{betaB,stillA})
+ if(alphaA?.result?.value!=='Account alpha'||betaB?.result?.value!=='Account beta'){record('profile-control-incomplete','Actual demo sign-in not established in both panes');return}
+ await act(pageA,['click','--selector','a[href="/logout"]']);await act(pageA,['wait','--text','Account signed-out']);const outA=await state(pageA);await act(pageB,['reload']);const stillB=await state(pageB)
+ record('profile-signout-control',{outA,stillB,requests:actions})
+ await call(['tab','profile','set-default','--profile',b])
+ const defaultTab=id(await cli(['browser','tab','create','--url',account,'--worktree','path:'+child,'--json'],child))
+ if(defaultTab)record('new-default-profile-after-set',{tab:defaultTab,state:await state(defaultTab)})
+ await call(['tab','profile','list'])
+ await call(['tab','profile','set-default','--profile','default'])
+ await snapshot('04-isolated-profile-controls')
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));process.exitCode=1}
 finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}if(server)await new Promise(r=>server.close(r))}
