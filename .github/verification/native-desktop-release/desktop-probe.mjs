@@ -77,7 +77,15 @@ async function main(){
  const dialog=page.getByRole('dialog',{name:'Go to file'})
  const field=page.getByRole('combobox',{name:'Go to file'})
  const old=dialog.getByRole('option').filter({hasText:oldName}),fresh=dialog.getByRole('option').filter({hasText:newName})
- const openSearch=async q=>{
+ const focusForSearch=async cwd=>{
+   const opened=await cli(['file','open','probe.txt','--worktree','path:'+cwd,'--line','1','--column','1','--focus','--json'],cwd)
+   const line=await waitFor(async()=>{const z=page.locator('.monaco-editor:visible .view-lines .view-line').filter({hasText:'first line'}).first();return await z.isVisible()?z:null},15000)
+   if(!opened?.ok||!line)return false
+   await line.click()
+   return await page.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))
+ }
+ const openSearch=async (q,cwd=child)=>{
+   if(!await focusForSearch(cwd)){record('quick-open-no-editor-focus','Actual editor focus not available, do not send shortcut.');return false}
    await page.keyboard.press('Control+p')
    if(!await waitFor(async()=>dialog.isVisible(),6000))return false
    const f=await field.isVisible().catch(()=>false)?field:page.getByLabel('Go to file',{exact:true}).first()
@@ -116,7 +124,7 @@ async function main(){
  if(result==='old-present'){await old.click();record('quick-open-old-select-result',{dialogVisible:await dialog.isVisible().catch(()=>false),text:await dialog.innerText().catch(()=>null),oldExists:existsSync(join(child,oldName)),newExists:existsSync(join(child,newName))})}
  if(await dialog.isVisible().catch(()=>false))await close()
  await cli(['worktree','activate','--worktree','path:'+testRepo,'--json'])
- if(!await openSearch(oldName)){record('quick-open-base-query-not-ready','No base search dialog');return}
+ if(!await openSearch(oldName,testRepo)){record('quick-open-base-query-not-ready','No base search dialog');return}
  const baseFound=await waitFor(async()=>old.isVisible(),15000)
  record('quick-open-base-scope-control',{oldFound:!!baseFound,baseOldExists:existsSync(join(testRepo,oldName)),text:await dialog.innerText()})
  await close()
