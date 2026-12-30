@@ -78,7 +78,7 @@ async function main(){
  writeFileSync(join(child,collision),'CHILD_EXISTING_CONTROL\n');writeFileSync(join(testRepo,collision),'BASE_EXISTING_CONTROL\n');writeFileSync(join(testRepo,target),'BASE_FINAL_CONTROL\n');assert(!existsSync(join(child,target)));assert(!existsSync(join(child,'untitled.md')))
  assert((await cli(['worktree','activate','--worktree','path:'+child,'--json']))?.ok);const vis=async x=>x.isVisible().catch(()=>false)
  const search=page.locator('button[aria-label="Search worktrees and browser tabs"]:visible,button[aria-label="Search bots, workspaces, and browser tabs"]:visible').first();assert(await waitFor(()=>vis(search),10000));await search.click()
- const input=page.getByPlaceholder('Jump to...',{exact:true}).first()
+ const input=page.locator('input[aria-label="Jump to..."]:visible').first()
  record('actual-visible-palette-inputs',await page.locator('input:visible,textarea:visible,[contenteditable=true]:visible').evaluateAll(es=>es.map(e=>({tag:e.tagName,p:e.getAttribute('placeholder'),label:e.getAttribute('aria-label')}))))
  if(!await waitFor(()=>vis(input),12000)){record('harness-blocked','Actual New Markdown palette input not established');await snapshot('palette-unavailable');return}
  await input.fill('new markdown file')
