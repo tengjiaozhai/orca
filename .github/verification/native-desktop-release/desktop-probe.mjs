@@ -74,19 +74,83 @@ async function main(){
  // The UI is activated via a normal public CLI command, in a fully isolated CI display.
  await cli(['worktree','activate','--worktree','path:'+child,'--json'])
  await cli(['file','open','probe.txt','--worktree','path:'+child,'--json'],child)
- await waitFor(async()=>await page.locator('.monaco-editor').count()>0,15000)
+ const dismiss=page.getByRole('button',{name:'Dismiss update',exact:true})
+ if(await dismiss.isVisible().catch(()=>false))await dismiss.click()
+ const chooseFileTab=async(name)=>{
+   const tab=page.locator('[data-tab-id]').filter({hasText:name}).first()
+   if(await tab.isVisible().catch(()=>false)){await tab.click({timeout:5000});return true}
+   const row=page.locator('[data-file-explorer-row]').filter({has:page.getByText(name,{exact:true})}).first()
+   if(await row.isVisible().catch(()=>false)){await row.click({timeout:5000});return true}
+   return false
+ }
+ const visibleEditor=async()=>await waitFor(async()=>{const e=page.locator('.monaco-editor:visible').first();return await e.isVisible()?e:null},18000)
+ const editorText=async()=>await page.locator('.monaco-editor:visible .view-lines').first().innerText({timeout:5000}).catch(()=>null)
+ const typeMarker=async(marker)=>{const editor=await visibleEditor();if(!editor)return false;await editor.click({timeout:7000});await page.keyboard.press('Control+End');await page.keyboard.press('Enter');await page.keyboard.type(marker);return (await editorText())?.includes(marker)??false}
+ await chooseFileTab('probe.txt')
+ let editor=await visibleEditor()
  await snapshot('04-workspace-file-open')
- const editor=page.locator('.monaco-editor').first()
- if(await editor.isVisible().catch(()=>false)){
-   await editor.click()
-   await page.keyboard.press('Control+End')
-   await page.keyboard.type('native-desktop-marker')
-   await page.keyboard.press('Control+s')
-   const saved=await waitFor(async()=>readFileSync(join(child,'probe.txt'),'utf8').includes('native-desktop-marker'),12000)
-   record('native-file-save',{saved:!!saved,childContent:readFileSync(join(child,'probe.txt'),'utf8'),baseContent:readFileSync(join(testRepo,'probe.txt'),'utf8')})
-   assert.equal(readFileSync(join(testRepo,'probe.txt'),'utf8'),'baseline line\n','Base worktree changed while editing child')
- }else record('native-file-save','No visible Monaco editor; not claiming an edit was performed.')
+ if(!editor){record('native-file-save','No visible editor after selecting file tab or explorer; not claiming an edit.');return}
+ const editMarker='native-desktop-marker'
+ const typed=await typeMarker(editMarker)
+ record('native-edit-visible',{typed,text:await editorText()})
+ if(!typed){record('native-file-save','Actual editor marker not visible; not attempting later actions.');return}
+ await page.keyboard.press('Control+s')
+ const saved=await waitFor(async()=>readFileSync(join(child,'probe.txt'),'utf8').includes(editMarker),12000)
+ record('native-file-save',{saved:!!saved,childContent:readFileSync(join(child,'probe.txt'),'utf8'),baseContent:readFileSync(join(testRepo,'probe.txt'),'utf8')})
+ assert.equal(readFileSync(join(testRepo,'probe.txt'),'utf8'),'baseline line\n','Base worktree changed while editing child')
  await snapshot('05-workspace-after-edit')
+ if(!saved)return
+ // Ordinary unsaved editor work followed by selecting another worktree and returning.
+ const switchMarker='unsaved-switch-marker'
+ const typedSwitch=await typeMarker(switchMarker)
+ const beforeSwitchDisk=readFileSync(join(child,'probe.txt'),'utf8')
+ record('before-switch',{typed:typedSwitch,buffer:await editorText(),diskHasMarker:beforeSwitchDisk.includes(switchMarker)})
+ if(!typedSwitch||beforeSwitchDisk.includes(switchMarker)){record('switch-probe-skipped','No demonstrably unsaved marker.');return}
+ await cli(['worktree','activate','--worktree','path:'+testRepo,'--json'],testRepo)
+ await snapshot('06-switch-to-base')
+ await cli(['worktree','activate','--worktree','path:'+child,'--json'],child)
+ await chooseFileTab('probe.txt')
+ editor=await visibleEditor()
+ const afterSwitch=await editorText()
+ record('after-switch',{editorVisible:!!editor,buffer:afterSwitch,markerRetained:afterSwitch?.includes(switchMarker)??false,childDisk:readFileSync(join(child,'probe.txt'),'utf8'),baseDisk:readFileSync(join(testRepo,'probe.txt'),'utf8')})
+ await snapshot('07-switch-back')
+ if(!editor||!afterSwitch?.includes(switchMarker)){record('possible-unsaved-switch-loss','Needs current-main and duplicate checks; not assumed a bug.');return}
+ await editor.click({timeout:7000});await page.keyboard.press('Control+s')
+ const switchSaved=await waitFor(async()=>readFileSync(join(child,'probe.txt'),'utf8').includes(switchMarker),12000)
+ record('switch-save',{saved:!!switchSaved,childDisk:readFileSync(join(child,'probe.txt'),'utf8'),baseDisk:readFileSync(join(testRepo,'probe.txt'),'utf8')})
+ if(!switchSaved)return
+ // Normal file-explorer rename while the editor contains an unsaved line.
+ const renameMarker='unsaved-rename-marker'
+ const renameTyped=await typeMarker(renameMarker)
+ if(!renameTyped||readFileSync(join(child,'probe.txt'),'utf8').includes(renameMarker)){record('rename-probe-skipped','No demonstrably unsaved rename marker.');return}
+ const row=page.locator('[data-file-explorer-row]').filter({has:page.getByText('probe.txt',{exact:true})}).first()
+ if(!await row.isVisible().catch(()=>false)){record('rename-probe-skipped','No visible explorer file row.');return}
+ await row.click({button:'right',timeout:5000})
+ const menu=page.getByRole('menuitem',{name:/^Rename\\b/i}).first()
+ await snapshot('08-explorer-rename-menu')
+ if(!await menu.isVisible().catch(()=>false)){record('rename-probe-skipped','Rename action not present in actual menu.');await page.keyboard.press('Escape');return}
+ await menu.click({timeout:5000})
+ const input=page.locator('input:focus').first()
+ const inputValue=await input.inputValue({timeout:3000}).catch(()=>null)
+ record('rename-input',{value:inputValue})
+ if(inputValue!=='probe.txt'&&inputValue!=='probe'){record('rename-probe-skipped','Unexpected rename control, not typing.');return}
+ await input.fill('renamed-probe.txt')
+ await input.press('Enter')
+ await waitFor(async()=>existsSync(join(child,'renamed-probe.txt')),7000)
+ const newPath=join(child,'renamed-probe.txt'),oldPath=join(child,'probe.txt')
+ await snapshot('09-after-normal-rename')
+ const renamed=existsSync(newPath)
+ record('rename-before-save',{renamed,oldExists:existsSync(oldPath),newContent:renamed?readFileSync(newPath,'utf8'):null,oldContent:existsSync(oldPath)?readFileSync(oldPath,'utf8'):null,buffer:await editorText()})
+ if(!renamed){record('rename-control','Rename was blocked or awaiting decision; no force applied.');return}
+ const afterRenameText=await editorText()
+ if(afterRenameText?.includes(renameMarker)){
+   editor=await visibleEditor()
+   await editor.click({timeout:5000})
+   await page.keyboard.press('Control+s')
+   await waitFor(async()=>readFileSync(newPath,'utf8').includes(renameMarker)||existsSync(oldPath),12000)
+   record('rename-save',{newContent:readFileSync(newPath,'utf8'),oldExists:existsSync(oldPath),oldContent:existsSync(oldPath)?readFileSync(oldPath,'utf8'):null})
+ }else record('possible-rename-draft-loss','Unsaved line not shown after rename; inspect actual state, current main and overlapping fixes before conclusion.')
+ await snapshot('10-after-rename-save')
  await cli(['worktree','show','--worktree','path:'+child,'--json'],child)
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));process.exitCode=1}
