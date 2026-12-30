@@ -1,0 +1,65 @@
+name: Remote folder picker selection validation (temporary)
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/verify-remote-picker-empty-selection']
+permissions:
+  contents: read
+env:
+  ORCA_BACKGROUND_LAUNCH: '1'
+  BASE: '746e4b5b635992faa487b0ca4ed8ad0b77e59114'
+  PROD: 'ca067ad9d2eddc661031ae3ae1791fc255ce7b90'
+  FIX_FILE: 'src/renderer/src/components/sidebar/host-path-browser/RemoteFileBrowser.tsx'
+jobs:
+  gate-and-renderer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Isolate production commit and fixture
+        run: |
+          set -euo pipefail
+          cp .orca-validation/remote-picker/selection-error.fixture.tsx "$RUNNER_TEMP/selection-error.fixture.tsx"
+          git checkout --detach "$PROD"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git diff --name-only "$BASE" "$PROD")" = "$FIX_FILE"
+          git diff --check "$BASE" "$PROD"
+          git diff "$BASE" "$PROD"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          cache-pnpm-store: false
+          persist-native-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+      - name: Actual source-only upstream changed gate
+        run: pnpm check:changed --base="$BASE" --force --maxWorkers=2
+      - name: Install real headless Chromium
+        run: pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Before and after actual parent/picker renderer
+        run: |
+          set -euo pipefail
+          fixture=src/renderer/src/components/sidebar/host-path-browser/selection-error.fixture.tsx
+          trap 'rm -f "$fixture"' EXIT
+          git checkout --detach "$BASE"
+          sed 's/EXPECTED_DISABLED_PLACEHOLDER/false/' "$RUNNER_TEMP/selection-error.fixture.tsx" > "$fixture"
+          pnpm fixtures:shot --once sidebar/host-path-browser/selection-error --out "$RUNNER_TEMP/evidence/before"
+          git checkout --detach "$PROD"
+          sed 's/EXPECTED_DISABLED_PLACEHOLDER/true/' "$RUNNER_TEMP/selection-error.fixture.tsx" > "$fixture"
+          pnpm fixtures:shot --once sidebar/host-path-browser/selection-error --out "$RUNNER_TEMP/evidence/after"
+          for stage in before after; do
+            test "$(find "$RUNNER_TEMP/evidence/$stage" -name '*.png' -size +0c | wc -l)" -eq 3
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: remote-folder-selection-before-after
+          path: ${{ runner.temp }}/evidence/**/*.png
+          if-no-files-found: warn
+          retention-days: 7
