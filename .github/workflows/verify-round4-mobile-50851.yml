@@ -1,0 +1,85 @@
+name: Verify Sessions project identity (#50851; temporary)
+on:
+  push:
+    branches: [verify/round4-mobile-sessions-50851-review]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: dd57331f7e9b48f81dd45589b92f073d3737800e
+      PROD: d839424663cf2e10a2483250d253e7fcee64f138
+      TREE: 97ceb733061afbbf8b623dffcc923b2a85164604
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Isolate exact source-only production parent and proof
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PROD"
+          test "$(git rev-parse "$PROD^")" = "$BASE"
+          test "$(git rev-parse "$PROD^{tree}")" = "$TREE"
+          proof="$RUNNER_TEMP/mobile-50851"
+          mkdir -p "$proof"
+          cp .github/verification/round4-mobile-50851/* "$proof/"
+          git checkout --detach "$PROD"
+          git diff --check "$BASE" "$PROD"
+          test -z "$(git status --porcelain)"
+          for file in MobileAgentSimpleRowContent.tsx; do cmp "$proof/$file" "mobile/src/agents/$file"; done
+          test "$(git diff --name-only "$BASE" "$PROD" | wc -l)" -eq 1
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Official changed-source gate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PROD"
+          pnpm check:changed --base=bcf26df53983884019a94c8e11725c0e8f49c6ef --force --maxWorkers=2 2>&1 | tee "$RUNNER_TEMP/mobile-50851/check-changed.log"
+      - name: Use official headless browser
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null; then
+            echo "ORCA_BROWSER_EXECUTABLE=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          elif command -v chromium >/dev/null; then
+            echo "ORCA_BROWSER_EXECUTABLE=$(command -v chromium)" >> "$GITHUB_ENV"
+          else
+            pnpm exec playwright install --with-deps chromium --only-shell
+          fi
+      - name: Render actual Sessions components before and after source overlay
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASE"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          export ORCA_REPO="$GITHUB_WORKSPACE"
+          export ORCA_MOBILE_DEPS="$GITHUB_WORKSPACE/mobile"
+          cd "$RUNNER_TEMP/mobile-50851"
+          bash run-proof-ci.sh
+          for phase in before after; do
+            for group in literal status workspace project agent desktop feed; do test -s "$phase-$group.png"; done
+          done
+          git -C "$GITHUB_WORKSPACE" checkout --detach "$PROD"
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD^{tree})" = "$TREE"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mobile-sessions-50851-proof
+          path: |
+            ${{ runner.temp }}/mobile-50851/*.png
+            ${{ runner.temp }}/mobile-50851/*.log
+          retention-days: 7
+          if-no-files-found: error
