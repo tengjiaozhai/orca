@@ -23,16 +23,6 @@ writeFileSync(join(testRepo,'README.md'),'# Disposable Orca project\n\nA native 
 writeFileSync(join(testRepo,'probe.txt'),'first line\nsecond line\nthird line\n')
 mkdirSync(join(testRepo,'src'),{recursive:true});writeFileSync(join(testRepo,'src','index.js'),'export const answer = 42\n')
 git('add','-A');git('commit','-qm','seed test repository')
-const initial=git('rev-parse','HEAD')
-const upstream=join(root,'upstream.git'),fork=join(root,'fork.git'),upstreamClone=join(root,'upstream-clone')
-const runGit=(cwd,...args)=>execFileSync('git',args,{cwd,env,encoding:'utf8'}).trim()
-runGit(root,'init','--bare','--initial-branch=main',upstream);runGit(root,'init','--bare','--initial-branch=main',fork);
-git('remote','add','origin',fork);git('remote','add','upstream',upstream);git('push','-u','origin','main');git('push','upstream','main');
-writeFileSync(join(testRepo,'fork.txt'),'fork-only main\n');git('add','fork.txt');git('commit','-qm','fork diverges');git('push','origin','main');const forkHead=git('rev-parse','HEAD')
-runGit(root,'clone',upstream,upstreamClone);runGit(upstreamClone,'config','user.name','Upstream Test');runGit(upstreamClone,'config','user.email','upstream-test@example.invalid');
-writeFileSync(join(upstreamClone,'upstream.txt'),'upstream first\n');runGit(upstreamClone,'add','upstream.txt');runGit(upstreamClone,'commit','-qm','upstream first');runGit(upstreamClone,'push','origin','main');const upstreamCached=runGit(upstreamClone,'rev-parse','HEAD');git('fetch','upstream');
-writeFileSync(join(upstreamClone,'upstream.txt'),'upstream second\n');runGit(upstreamClone,'add','upstream.txt');runGit(upstreamClone,'commit','-qm','upstream advances');runGit(upstreamClone,'push','origin','main');const upstreamHead=runGit(upstreamClone,'rev-parse','HEAD');
-record('actual-fork-and-upstream-tips',{initial,forkHead,upstreamCached,upstreamHead,localTrackingUpstream:git('rev-parse','upstream/main')})
 let app,browser,page
 async function snapshot(name){
  const text=await page.locator('body').innerText({timeout:5000}).catch(e=>String(e))
@@ -75,28 +65,38 @@ async function main(){
  const entry=findMatching(added??list,x=>typeof x.id==='string'&&typeof x.path==='string'&&resolve(x.path)===testRepo)||findMatching(list,x=>typeof x.id==='string'&&typeof x.path==='string'&&resolve(x.path)===testRepo)
  if(!entry){record('project-not-created','No exact seeded repo returned by actual CLI.');return}
  await snapshot('03-project-added')
- // Real fork and upstream started at the same initial commit and diverged normally.
- const createFrom=async(name,base)=>{
-  const args=['worktree','create','--repo','id:'+entry.id,'--name',name,'--branch',name,'--setup','skip','--no-parent',...(base?['--base-branch',base]:[]),'--json']
-  const result=await cli(args)
-  const info=git('worktree','list','--porcelain').split('\n\n').map(block=>({path:block.split('\n').find(x=>x.startsWith('worktree '))?.slice(9),branch:block.split('\n').find(x=>x.startsWith('branch '))?.slice(7)})).find(x=>x.branch==='refs/heads/'+name)
-  if(!info?.path){record('workspace-create-inconclusive',{name,base,result});return null}
-  const head=runGit(info.path,'rev-parse','HEAD'),files={upstream:existsSync(join(info.path,'upstream.txt'))?readFileSync(join(info.path,'upstream.txt'),'utf8'):null,fork:existsSync(join(info.path,'fork.txt'))?readFileSync(join(info.path,'fork.txt'),'utf8'):null}
-  const show=await cli(['worktree','show','--worktree','path:'+info.path,'--json'],info.path)
-  const output={name,base,head,files,localMain:git('rev-parse','main'),originMain:git('rev-parse','origin/main'),upstreamMain:git('rev-parse','upstream/main'),view:show?.result}
-  record('actual-worktree-base-'+name,output);return output
- }
- const originControl=await createFrom('fork-review','origin/main')
- if(!originControl||originControl.head!==forkHead){record('origin-base-unexpected','Origin control missing or unexpected');return}
- // Explicit upstream branch selection should never silently resolve to the differently named remote's tip.
- const selected=await createFrom('upstream-review','upstream/main')
- const upstreamAfter=git('rev-parse','upstream/main')
- record('explicit-upstream-control',{selectedHead:selected?.head,remoteTip:upstreamHead,oldCachedTip:upstreamCached,postCreateTracking:upstreamAfter,localMain:git('rev-parse','main'),forkHead})
- // Explicit freshly fetched ref is a separate ordinary control; no timing assumption or forced delay.
- git('fetch','upstream')
- const full=await createFrom('upstream-full-ref','refs/remotes/upstream/main')
- record('explicit-full-ref-control',{selectedHead:full?.head,expected:upstreamHead,localMain:git('rev-parse','main'),forkHead})
- await snapshot('04-git-fork-worktrees')
+ const created=await cli(['worktree','create','--repo','id:'+entry.id,'--name','native-desktop-probe','--branch','native-desktop-probe','--base-branch','main','--setup','skip','--no-parent','--json'])
+ const gitList=git('worktree','list','--porcelain');record('git-worktree-list',gitList)
+ const paths=gitList.split('\n').filter(s=>s.startsWith('worktree ')).map(s=>s.slice(9))
+ const child=paths.find(p=>resolve(p)!==testRepo)
+ if(!created||!child||!existsSync(join(child,'probe.txt'))){record('workspace-not-created','Expected real second Git worktree missing.');return}
+ await cli(['worktree','list','--repo','id:'+entry.id,'--json'])
+ // Actual disabled schedules on the native app. No run-now, no provider sign-in, no credentials.
+ const cmd=(args,cwd=testRepo)=>cli(['automations',...args,'--json'],cwd)
+ const findAutomation=x=>findMatching(x,a=>typeof a.id==='string'&&typeof a.name==='string'&&/Disposable/.test(a.name))
+ const createdAutomation=await cmd(['create','--name','Disposable weekday review','--trigger','weekdays','--time','09:00','--timezone','Asia/Shanghai','--prompt','Review seeded changes only','--provider','codex','--repo','id:'+entry.id,'--setup','skip','--precheck','test -f README.md','--precheck-timeout','20','--disabled'])
+ const item=findAutomation(createdAutomation);if(!item){record('automation-create-incomplete',createdAutomation);return}
+ const id=item.id
+ const show=async(id)=>findAutomation(await cmd(['show',id]))
+ const before=await show(id);record('disabled-automation-before',before)
+ if(!before){record('automation-not-inspected','Actual show did not return automation');return}
+ // Do not accidentally create a scheduled live provider. Only edit paused tasks and never invoke run.
+ const afterPrompt=await cmd(['edit',id,'--prompt','Review seeded changes and list checks'])
+ record('edit-prompt-result',findAutomation(afterPrompt))
+ const promptState=await show(id);record('after-prompt-only',promptState)
+ await cmd(['edit',id,'--precheck-timeout','45'])
+ const timeoutState=await show(id);record('after-precheck-timeout-only',timeoutState)
+ await cmd(['edit',id,'--trigger','weekdays','--time','10:15','--timezone','America/Los_Angeles','--disabled'])
+ const timeState=await show(id);record('after-timezone-schedule-edit',timeState)
+ // Separate normal existing-workspace paused automation and explicit reuse/fresh toggle.
+ const existing=await cmd(['create','--name','Disposable workspace digest','--trigger','daily','--time','08:50','--timezone','Asia/Shanghai','--prompt','Summarize seeded workspace','--provider','codex','--workspace','path:'+child,'--reuse-session','--disabled'],child)
+ const ex=findAutomation(existing);if(!ex){record('existing-automation-incomplete',existing);return}
+ const exBefore=await show(ex.id);await cmd(['edit',ex.id,'--name','Disposable workspace digest renamed'],child);const exRenamed=await show(ex.id);await cmd(['edit',ex.id,'--fresh-session'],child);const exFresh=await show(ex.id)
+ record('workspace-session-controls',{exBefore,exRenamed,exFresh})
+ const all=await cmd(['list']);record('paused-list-count',all?.result)
+ await cmd(['remove',ex.id]);await cmd(['remove',id])
+ const after=await cmd(['list']);record('removed-list',after?.result)
+ await snapshot('04-automation-audit')
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));process.exitCode=1}
 finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}}
