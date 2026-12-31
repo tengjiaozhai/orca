@@ -22,7 +22,7 @@ writeFileSync(join(testRepo,'README.md'),'# Disposable Orca project\n\nA native 
 writeFileSync(join(testRepo,'probe.txt'),'first line\nsecond line\nthird line\n')
 mkdirSync(join(testRepo,'src'),{recursive:true});writeFileSync(join(testRepo,'src','index.js'),'export const answer = 42\n')
 const gap=Array.from({length:28},(_,i)=>'Paragraph '+(i+1)+' of ordinary documentation with enough reading space.').join('\n\n')
-const baseGuide='# Navigation guide\n\n## Plain control\n\n'+gap+'\n\n## Underline destination\n\n'+gap+'\n\n## C++ reference\n\n'+gap+'\n'
+const baseGuide='# Navigation guide\n\n## Plain control\n\n'+gap+'\n\n## ++Underline destination++\n\n'+gap+'\n\n## C++ reference\n\n'+gap+'\n'
 writeFileSync(join(testRepo,'guide.md'),baseGuide)
 git('add','-A');git('commit','-qm','seed test repository')
 let app,browser,page
