@@ -1,0 +1,31 @@
+name: Transfer native definition before proof
+on:
+  push:
+    branches: ['verify/transfer-ts-navigation-before-20261231']
+permissions:
+  actions: read
+jobs:
+  screenshot-bytes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: 18319506980
+          github-token: ${{ github.token }}
+          run-id: 52939937206
+          path: ${{ runner.temp }}/ts-native-before
+      - name: Extract exact seeded native screenshot
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, base64, hashlib
+          from pathlib import Path
+          paths=list((Path(os.environ['RUNNER_TEMP'])/'ts-native-before').rglob('compiled-artifact-after.png'))
+          assert len(paths)==1
+          raw=paths[0].read_bytes()
+          assert raw.startswith(b'\x89PNG\r\n\x1a\n') and 1000<len(raw)<2000000
+          chunks=[raw[i:i+6000] for i in range(0,len(raw),6000)]
+          print('TSNAV_BEFORE_META',len(raw),hashlib.sha256(raw).hexdigest(),len(chunks))
+          for i,c in enumerate(chunks):
+              print('TSNAV_BEFORE_CHUNK',i,base64.b64encode(c).decode('ascii'))
+          PY
