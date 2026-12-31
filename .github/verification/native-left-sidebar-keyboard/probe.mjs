@@ -91,7 +91,7 @@ async function main(){
  const lateSkip=page.getByRole('button',{name:'Set up later',exact:true})
  if(await lateSkip.isVisible().catch(()=>false))await lateSkip.click()
  const width=()=>shell.evaluate(el=>Math.round(el.getBoundingClientRect().width))
- const focus=()=>page.evaluate(()=>{const e=document.activeElement;return {tag:e?.tagName,aria:e?.getAttribute('aria-label'),role:e?.getAttribute('role'),tabIndex:e?.tabIndex,left:e?.hasAttribute('data-sidebar-resize-handle'),text:e?.innerText?.trim().slice(0,80)}})
+ const focus=()=>page.evaluate(()=>{const e=document.activeElement;return {tag:e?.tagName,aria:e?.getAttribute('aria-label'),role:e?.getAttribute('role'),tabIndex:e?.tabIndex,left:e?.hasAttribute('data-sidebar-resize-handle'),inside:e?.closest('[data-sidebar-content-shell]')!==null,text:e?.innerText?.trim().slice(0,80)}})
  // Real pointer control: drag the visible seam, then return it to the same position.
  const initial=await width()
  const box=await seam.boundingBox()
@@ -139,10 +139,15 @@ async function main(){
  })
  if(!previous?.focused)throw Error('Could not focus a normal reachable sidebar control')
  const before=await width()
- await page.keyboard.press('Tab');await delay(150)
- const afterTab=await focus()
- const tabReaches=afterTab.left===true
- record('left-tab-sequence',{previous,afterTab,tabReaches,before})
+ const sequence=[]
+ let afterTab
+ for(let i=0;i<48;i++){
+   await page.keyboard.press('Tab');await delay(80)
+   afterTab=await focus();sequence.push(afterTab)
+   if(afterTab.left===true||!afterTab.inside)break
+ }
+ const tabReaches=afterTab?.left===true
+ record('left-tab-sequence',{previous,afterTab,tabReaches,before,sequence})
  const fixed=process.env.PROBE_EXPECT_FIXED==='1'
  if(tabReaches!==fixed)throw Error('Left sidebar tab sequence did not reproduce the expected state')
  if(fixed){
@@ -168,8 +173,9 @@ async function main(){
    if(nativeAX.role==='separator'||nativeAX.focusable)throw Error('Release seam already has expected accessibility semantics')
    record('left-key-unavailable',{width:await width(),focus:afterTab})
  }
- try{const shot=await Promise.race([client.send('Page.captureScreenshot',{format:'png',fromSurface:false,captureBeyondViewport:false}),delay(6000).then(()=>{throw Error('native capture timeout')})]);const png=Buffer.from(shot.data,'base64');writeFileSync(join(out,'left-sidebar-keyboard.png'),png);record('native-screenshot',{bytes:png.length})}catch(e){record('native-screenshot-error',String(e))}
+ try{await page.bringToFront();const shot=await Promise.race([client.send('Page.captureScreenshot',{format:'png',fromSurface:false,captureBeyondViewport:false}),delay(6000).then(()=>{throw Error('native capture timeout')})]);const png=Buffer.from(shot.data,'base64');writeFileSync(join(out,'left-sidebar-keyboard.png'),png);record('native-screenshot',{bytes:png.length})}catch(e){record('native-screenshot-error',String(e))}
  finally{await client.detach().catch(()=>{})}
+ if(!existsSync(join(out,'left-sidebar-keyboard.png'))){try{await page.screenshot({path:join(out,'left-sidebar-keyboard.png'),timeout:6000});record('native-screenshot-fallback',{path:'left-sidebar-keyboard.png'})}catch(e){record('native-screenshot-fallback-error',String(e))}}
  record('actual-controls',{leftPointer:!!restored,rightKeyboard:!!rightRestored,tabReaches,axRole:nativeAX.role,axFocusable:nativeAX.focusable,expectedFixed:fixed})
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));if(page)await snapshot('99-final-observation').catch(()=>{});process.exitCode=1}
