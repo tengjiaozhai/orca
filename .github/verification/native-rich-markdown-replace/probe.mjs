@@ -95,10 +95,10 @@ async function main(){
  const find=page.getByRole('textbox',{name:'Find in rich markdown editor',exact:true})
  if(!await waitFor(async()=>await find.isVisible(),12000))throw new Error('Actual Find control not visible')
  await find.fill('Atlas')
- const status=page.locator('.rich-markdown-search-status:visible')
+ const matchStatus=page.locator('.rich-markdown-search-status:visible')
  await page.getByRole('button',{name:'Match case',exact:true}).click()
  await page.getByRole('button',{name:'Match whole word',exact:true}).click()
- if(!await waitFor(async()=>/^[123]\/3$/.test((await status.innerText()).trim()),12000)){
+ if(!await waitFor(async()=>/^[123]\/3$/.test((await matchStatus.innerText()).trim()),12000)){
    await snapshot('04-actual-match-count-observation')
    throw new Error('Actual matching did not report three case-sensitive whole-word hits; inspect before attributing cause')
  }
