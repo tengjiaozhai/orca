@@ -32,10 +32,12 @@ async function inspectSearch(query,tag){
  await snapshot(tag+'-search-results')
  await search().press('Enter')
  const reading=()=>page.evaluate(()=>Array.from(document.querySelectorAll('.settings-target-highlight')).map(el=>{const row=el.closest('[data-settings-search-title]')??el.querySelector('[data-settings-search-title]')??el;const r=row.getBoundingClientRect();return{id:el.id||row.id,title:row.getAttribute('data-settings-search-title'),text:el.innerText?.slice(0,300),rect:{top:r.top,bottom:r.bottom},visible:r.top<innerHeight&&r.bottom>0,focused:document.activeElement?.closest('[data-settings-search-title]')?.getAttribute('data-settings-search-title')??null}}))
+ await delay(180)
  const highlighted=await waitFor(async()=>{const result=await reading();return result.some(x=>x.visible)?result:null},10000)
  if(!highlighted)throw Error('No visible highlighted target '+query)
- const values=await Promise.all(['Light editor theme','Dark editor theme'].map(label=>page.getByRole('button',{name:label,exact:true}).innerText({timeout:3000})))
- record('search-target',{query,selected,highlighted,values,searchRetained:await search().inputValue()})
+ record('search-target',{query,selected,highlighted,searchRetained:await search().inputValue()})
+ const values=await Promise.all(['Light editor theme','Dark editor theme'].map(label=>page.locator('[aria-label="'+label+'"]').first().innerText({timeout:6000})))
+ record('theme-values',{query,values})
  await snapshot(tag+'-target')
  return {query,selected,highlighted,values}
 }
