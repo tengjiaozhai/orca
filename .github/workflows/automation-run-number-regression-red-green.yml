@@ -1,0 +1,74 @@
+name: Verify Automations run-label regression red green
+on:
+  push:
+    branches: [verify/automation-run-number-regression-red-green-20261231]
+permissions:
+  contents: read
+jobs:
+  red-green:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      BASE: 075731ad697978bd2932da33715f1320a984d0d2
+      PROD: a9c004be86f6cd0b91aeb82a080ec094379b2fd1
+      TREE: c22bdd1c2f93b81a6df15cd269cf37d770ebe982
+      TEST: src/renderer/src/components/automations/runs/automation-runs-dashboard-model.test.ts
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 4
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Isolate exact production commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PROD"
+          test "$(git rev-parse "$PROD^")" = "$BASE"
+          test "$(git rev-parse "$PROD^{tree}")" = "$TREE"
+          git checkout --detach "$PROD"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+          restore-xterm-build: 'true'
+          cache-electron-package: 'true'
+      - name: Red - identical new test against untouched production base
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "$TEST" "$RUNNER_TEMP/auto-regression.test.ts"
+          git checkout --detach "$BASE"
+          cp "$RUNNER_TEMP/auto-regression.test.ts" "$TEST"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git status --porcelain)" = "?? $TEST"
+          set +e
+          timeout 240s pnpm test "$TEST" > "$RUNNER_TEMP/red.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/red.log"
+          test "$rc" -eq 1
+          grep -F "matches the rendered run number without losing" "$RUNNER_TEMP/red.log"
+          grep -F "indexes the localized identity supplied" "$RUNNER_TEMP/red.log"
+          grep -F '2 failed' "$RUNNER_TEMP/red.log"
+          echo 'RED: exact test failed both assertions on base.'
+          rm "$TEST"
+      - name: Green - same test at exact source patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$PROD"
+          cmp "$TEST" "$RUNNER_TEMP/auto-regression.test.ts"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test -z "$(git status --porcelain)"
+          timeout 240s pnpm test "$TEST" 2>&1 | tee "$RUNNER_TEMP/green.log"
+          grep -F '2 passed' "$RUNNER_TEMP/green.log"
+          echo 'GREEN: identical test passed both cases.'
