@@ -101,13 +101,28 @@ async function main(){
  await viewport.waitFor({state:'visible',timeout:20000})
  if(!await waitFor(async()=>await viewport.locator('.pdfViewer .page').count()===8,25000))throw Error('Expected eight real PDF pages')
  if(!await waitFor(async()=>await viewport.evaluate(el=>el.scrollHeight>el.clientHeight*4),15000))throw Error('PDF scroll geometry unavailable')
+ await snapshot('04-reader-open')
  const zoomIn=page.locator('button[title="Zoom in"]:visible').last()
  await zoomIn.waitFor({state:'visible',timeout:10000})
  const zoomLabel=()=>zoomIn.evaluate(e=>e.parentElement?.innerText.trim()??'')
  const observe=()=>viewport.evaluate(el=>({scrollTop:el.scrollTop,clientHeight:el.clientHeight,scrollHeight:el.scrollHeight,viewportFocused:document.activeElement===el,focusedTag:document.activeElement?.tagName,focusedTitle:document.activeElement?.getAttribute('title')??null}))
+ const zoomInBox=await zoomIn.boundingBox()
+ const readerBox=await viewport.boundingBox()
+ record('reader-geometry',{readerBox,zoomInBox})
+ const focusReader=async()=>{
+   if((await observe()).viewportFocused)return 'already focused on open'
+   const box=await viewport.boundingBox()
+   await page.mouse.click(box.x+box.width/2,box.y+box.height/2)
+   if((await observe()).viewportFocused)return 'actual center page click'
+   for(let i=0;i<60;i++){
+     await page.keyboard.press('Tab')
+     if((await observe()).viewportFocused)return 'actual tab navigation'
+   }
+   return 'no native focus'
+ }
  const pageDown=async()=>{const before=await observe();await page.keyboard.press('PageDown');await delay(950);const after=await observe();return {before,after,moved:after.scrollTop-before.scrollTop>50}}
  // Actual mouse focus in PDF and real PageDown establish the normal reader path.
- await viewport.click({position:{x:10,y:10}})
+ record('normal-reader-focus-method',await focusReader())
  const normal=await pageDown()
  record('normal-PageDown',normal)
  if(!normal.moved||!normal.before.viewportFocused)throw Error('Normal PDF paging control failed; do not count as a defect')
@@ -120,7 +135,7 @@ async function main(){
  record('mouse-zoom-PageDown',{beforeZoom:oldZoom,afterZoom:await zoomLabel(),...mouse})
  await snapshot('02-mouse-zoom-paging')
  // The manually clicked reader surface remains a normal control even on an older build.
- await viewport.click({position:{x:10,y:10}})
+ record('manual-reader-focus-method',await focusReader())
  const manual=await pageDown()
  record('page-Click-then-PageDown',manual)
  if(!manual.moved||!manual.before.viewportFocused)throw Error('Manual refocus control failed')
