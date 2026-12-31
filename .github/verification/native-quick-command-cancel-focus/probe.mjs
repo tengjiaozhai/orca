@@ -70,10 +70,16 @@ async function main(){
  const focusIdentity=()=>page.evaluate(()=>{const e=document.activeElement;return {tag:e?.tagName,text:(e?.textContent??'').trim().slice(0,120),aria:e?.getAttribute('aria-label'),role:e?.getAttribute('role'),placeholder:e?.getAttribute('placeholder')}})
  const shot=async(name)=>{const session=await browser.contexts()[0].newCDPSession(page);try{const r=await Promise.race([session.send('Page.captureScreenshot',{format:'png',fromSurface:false,captureBeyondViewport:false}),delay(6500).then(()=>{throw Error('native screenshot timeout')})]);const bytes=Buffer.from(r.data,'base64');writeFileSync(join(out,name+'.png'),bytes);record('native-screenshot',{name,bytes:bytes.length,width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)})}catch(e){record('screenshot-error',{name,error:String(e)})}finally{await session.detach().catch(()=>{})}}
 
- const nav=page.getByText(/^Quick commands$/i).first()
- await nav.waitFor({state:'visible',timeout:15000})
+ const nav=page.getByRole('button',{name:'Terminal',exact:true})
+ await nav.waitFor({state:'visible',timeout:20000})
  await nav.click()
+ await snapshot('04-terminal-settings')
  const search=page.getByPlaceholder('Search commands',{exact:true})
+ if(!await search.isVisible().catch(()=>false)){
+   const subsection=page.getByText(/^Quick commands$/i).first()
+   await subsection.waitFor({state:'visible',timeout:10000})
+   await subsection.click()
+ }
  await search.waitFor({state:'visible',timeout:15000})
  const add=page.getByRole('button',{name:'Add command',exact:true})
  await add.waitFor({state:'visible',timeout:15000})
