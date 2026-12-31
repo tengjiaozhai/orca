@@ -76,13 +76,14 @@ async function main(){
  await screen.waitFor({state:'visible',timeout:10000})
  await snapshot('03-fixture-terminal')
  const shot=async(name)=>{
-   const session=await browser.contexts()[0].newCDPSession(page);
-   try{
-     const r=await Promise.race([session.send('Page.captureScreenshot',{format:'png',fromSurface:false,captureBeyondViewport:false}),delay(10000).then(()=>{throw Error('native screenshot timeout')})]);
-     const bytes=Buffer.from(r.data,'base64');const path=join(out,name+'.png');writeFileSync(path,bytes);
-     record('native-screenshot',{name,bytes:bytes.length,width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)});
-     return path
-   }finally{await session.detach().catch(()=>{})}
+   const path=join(out,name+'.png');
+   // The CDP compositor timed out in the first run despite a confirmed terminal rendering.
+   // Capture the real isolated X11 display, not an HTML reconstruction.
+   execFileSync('import',['-window','root',path],{env,timeout:12000,stdio:['ignore','ignore','ignore']});
+   const bytes=readFileSync(path);
+   record('native-screenshot',{name,method:'X11 root window screenshot',bytes:bytes.length,width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)});
+   if(bytes.length<10000)throw Error('X11 screenshot unexpectedly blank/small');
+   return path
  }
  const input=page.locator('[data-terminal-search-root] input:visible')
  const close=page.locator('[data-terminal-search-root]').getByRole('button',{name:'Close',exact:true})

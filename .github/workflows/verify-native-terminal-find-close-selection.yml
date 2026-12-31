@@ -32,7 +32,7 @@ jobs:
           echo "ca5a2e44e23787ea479b81019942a16c2b41612802c9f63fcf0b38f29c807d3a  $deb" | sha256sum --check | tee "$PROBE_ROOT/artifacts/release-checksum.txt"
           dpkg-deb -f "$deb" Package Version Architecture | tee "$PROBE_ROOT/artifacts/package-metadata.txt"
           sudo apt-get update -qq
-          sudo apt-get install -y "$deb" xvfb xauth dbus-x11 xclip tesseract-ocr
+          sudo apt-get install -y "$deb" xvfb xauth dbus-x11 xclip tesseract-ocr imagemagick
           dpkg-query -W -f='${Package} ${Version}\n' orca-ide | tee "$PROBE_ROOT/artifacts/installed-version.txt"
           desktop="$(dpkg -L orca-ide | grep '/applications/.*\.desktop$' | head -1)"
           app="$(python3 -c 'import configparser,shlex,sys;c=configparser.ConfigParser(interpolation=None);c.read(sys.argv[1]);print(shlex.split(c["Desktop Entry"]["Exec"])[0])' "$desktop")"
