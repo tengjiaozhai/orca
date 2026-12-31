@@ -74,6 +74,14 @@ async function main(){
  if(!entry)throw Error('Disposable Git project not registered')
  await cli(['worktree','activate','--worktree','path:'+testRepo,'--json'])
 
+ // The first launch may display its normal welcome overlay only after the workspace opens.
+ const later=page.getByRole('button',{name:'Set up later',exact:true})
+ const delayedWelcome=await waitFor(async()=>await later.isVisible(),18000)
+ if(delayedWelcome){
+   await later.click()
+   await page.locator('[data-onboarding-overlay]').waitFor({state:'hidden',timeout:15000})
+   record('normal onboarding dismissal','Set up later pressed; overlay hidden')
+ }
  const row=page.locator('[data-source-control-path="a-long.txt"][data-source-control-area="unstaged"]')
  if(!(await row.isVisible().catch(()=>false))) await page.getByRole('button',{name:/Source Control/i}).first().click()
  await row.waitFor({state:'visible',timeout:20000})
