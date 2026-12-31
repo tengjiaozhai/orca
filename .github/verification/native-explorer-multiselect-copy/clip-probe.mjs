@@ -89,7 +89,8 @@ async function main(){
  async function copyFrom(name,menu){
    const r=row(name);await r.waitFor({state:'visible',timeout:12000})
    await r.click({button:'right'})
-   const item=page.getByRole('menuitem',{name:menu,exact:true})
+   await snapshot('menu-'+name.replace(/[^a-zA-Z0-9]/g,'_')+'-'+menu.replaceAll(' ','_'))
+   const item=page.getByRole('menuitem',{name:new RegExp('^'+menu+'(?:\\s|$)')})
    await item.waitFor({state:'visible',timeout:10000})
    await item.click()
    await delay(350)
