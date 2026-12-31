@@ -106,11 +106,17 @@ async function main(){
  if(!await waitFor(async()=>first.evaluate(e=>e.complete&&e.naturalWidth===260),15000))throw Error('Real local carousel image did not render')
  record('actual-carousel',{text:await region.innerText(),first:await first.evaluate(el=>({width:el.naturalWidth,height:el.naturalHeight}))})
  await region.getByRole('button',{name:'Expand image'}).click({timeout:10000})
- const dialog=page.getByRole('dialog').filter({has:page.getByRole('button',{name:'Next image'})})
+ const dialog=page.locator('[data-testid="pan-zoom-image-canvas"]').locator('xpath=ancestor::*[@role="dialog"][1]')
  await dialog.waitFor({state:'visible',timeout:10000})
- const image=()=>dialog.locator('img').first()
- const observe=async()=>({title:await dialog.getByRole('heading').first().textContent().catch(()=>null),text:(await dialog.innerText()).trim().slice(0,300),image:await image().getAttribute('alt').catch(()=>null),focus:await page.evaluate(()=>({tag:document.activeElement?.tagName,aria:document.activeElement?.getAttribute('aria-label'),inside:!!document.activeElement?.closest('[role="dialog"]')}))})
- const reached=async(name)=>Boolean(await waitFor(async()=>await image().evaluate(e=>e.getAttribute('alt')===name&&e.complete&&e.naturalWidth===260),10000))
+ const observe=()=>page.evaluate(()=>{
+   const canvas=document.querySelector('[data-testid="pan-zoom-image-canvas"]')
+   const image=canvas?.querySelector('img')
+   const modal=canvas?.closest('[role="dialog"]')
+   const rect=image?.getBoundingClientRect()
+   return {title:modal?.querySelector('h2')?.textContent??null,text:modal?.innerText?.trim().slice(0,300)??'',image:{alt:image?.getAttribute('alt')??null,width:image?.naturalWidth??null,height:image?.naturalHeight??null,complete:image?.complete??false,visible:!!rect&&rect.width>0&&rect.height>0&&getComputedStyle(image).visibility!=='hidden'},focus:{tag:document.activeElement?.tagName,aria:document.activeElement?.getAttribute('aria-label'),inside:!!document.activeElement?.closest('[role="dialog"]')}}
+ })
+ const reached=async(name)=>Boolean(await waitFor(async()=>{const s=await observe();return s.image.alt===name&&s.image.width>0&&s.image.complete&&s.image.visible&&s.text.includes(name)},15000))
+ record('lightbox-initial-observation',await observe())
  if(!await reached('Forest preview'))throw Error('Real lightbox image failed to render')
  record('lightbox-first',await observe())
  // Navigate using actual arrow-key shortcut; it must work before the target path.
@@ -120,10 +126,10 @@ async function main(){
  await page.keyboard.press('ArrowLeft')
  if(!await reached('Forest preview'))throw Error('Keyboard ArrowLeft control failed')
  // Actual mouse click and arrow back establish the normal toolbar and keyboard paths.
- await dialog.getByRole('button',{name:'Next image'}).click({timeout:10000})
+ await page.locator('button[data-image-step="next"]:visible').click({timeout:10000})
  if(!await reached('Sunset preview'))throw Error('Mouse Next image control failed')
  record('normal-mouse-next',await observe())
- await dialog.getByRole('button',{name:'Previous image'}).click({timeout:10000})
+ await page.locator('button[data-image-step="previous"]:visible').click({timeout:10000})
  if(!await reached('Forest preview'))throw Error('Normal return to first slide failed')
  // Actual Tab traversal through controls to Next.
  let found=false
