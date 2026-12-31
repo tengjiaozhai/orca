@@ -33,14 +33,14 @@ async function main(){
  if(!page)throw new Error('No packaged Orca application renderer became ready')
  await page.setViewportSize({width:1280,height:900})
  await snapshot('01-native-startup')
- // Normal first-run dismissal; do not sign into agents or opt into data sharing.
- const modal=page.locator('[data-onboarding-modal]')
- if(await modal.isVisible().catch(()=>false)){
-   await page.keyboard.press('Escape')
-   const confirmation=page.getByRole('dialog',{name:'Skip onboarding?'})
-   const skip=confirmation.getByRole('button',{name:'Skip',exact:true})
-   if(await skip.isVisible().catch(()=>false)){await skip.click();await waitFor(async()=>!(await modal.isVisible()),10000)}
- }
+ // Wait for the normal onboarding screen to finish mounting, then use its visible dismissal.
+ const overlay=page.locator('[data-onboarding-overlay="true"]');
+ await overlay.waitFor({state:'visible',timeout:30000});
+ const setUpLater=page.getByRole('button',{name:'Set up later',exact:true});
+ await setUpLater.waitFor({state:'visible',timeout:15000});
+ await setUpLater.click();
+ await overlay.waitFor({state:'hidden',timeout:20000});
+ record('ordinary-onboarding-dismissal',{button:'Set up later',overlayHidden:true});
  await snapshot('02-onboarding-state')
 
  const shot=async(name)=>{
