@@ -1,0 +1,113 @@
+name: Verify native workspace sidebar keyboard
+on:
+  push:
+    branches: [verify/native-left-sidebar-keyboard-source-20261231]
+permissions:
+  contents: read
+jobs:
+  native-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: after
+            sha: 352a59f0a32ba919e37e24664fbf9b1cb2cc822d
+            tree: 7437b7bc44375af6413160ba712805f8a9c4e318
+            fixed: '1'
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 6fc294b6482ab617998655f0d199e441c78524d6
+      PROD: ${{ matrix.sha }}
+      TREE: ${{ matrix.tree }}
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PROBE_VERSION: ${{ matrix.sha }}
+      PROBE_EXPECT_FIXED: ${{ matrix.fixed }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 6
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Isolate exact verified source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "$PROD^{tree}")" = "$TREE"
+          git merge-base --is-ancestor "$BASE" "$PROD"
+          proof="$RUNNER_TEMP/orca-left-sidebar-keyboard-proof"
+          mkdir -p "$proof/artifacts" "$proof/playwright"
+          cp .github/verification/native-left-sidebar-keyboard-source/probe.mjs "$proof/"
+          git checkout --detach "$PROD"
+          git diff --check "$BASE" "$PROD"
+          test "$(git diff --name-only "$BASE" "$PROD" | wc -l)" -eq 3
+          test -z "$(git status --porcelain)"
+          printf 'PROBE_ROOT=%s\n' "$proof" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+          restore-xterm-build: 'true'
+          cache-electron-package: 'true'
+      - name: Official source-only preflight
+        if: matrix.variant == 'after'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm sync:localization-catalog
+          pnpm sync:localization-protected-copy
+          test -z "$(git status --porcelain)"
+          timeout 1200s pnpm check:changed --base="$BASE" 2>&1 | tee "$PROBE_ROOT/artifacts/check-changed.log"
+          test -z "$(git status --porcelain)"
+      - name: Build exact source Electron desktop and CLI
+        shell: bash
+        env:
+          ORCA_CI_MAIN_SOURCEMAPS: '0'
+        run: |
+          set -euo pipefail
+          timeout 720s pnpm run build:electron-vite:parallel --mode e2e
+          timeout 300s pnpm build:cli
+          pnpm ensure:electron-runtime
+          app="$(node -p 'require("electron")')"
+          cli="$(node -p 'require("node:path").resolve(require("./package.json").bin.orca)')"
+          test -x "$app"; test -f "$cli"; test -f out/main/index.js; test -f out/renderer/index.html
+          printf 'PROBE_APP=%s\nPROBE_CLI=%s\nPROBE_APP_ROOT=%s\n' "$app" "$cli" "$PWD" >> "$GITHUB_ENV"
+          git rev-parse HEAD | tee "$PROBE_ROOT/artifacts/source-commit.txt"
+      - name: Install isolated native display and Playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 120s sudo apt-get update -qq
+          timeout 180s sudo apt-get install -y xvfb xauth xclip dbus-x11 libgtk-3-0t64 libnss3 libasound2t64
+          npm install --prefix "$PROBE_ROOT/playwright" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+      - name: Configure Electron sandbox helper (disposable runner)
+        shell: bash
+        run: |
+          set -euo pipefail
+          helper="$(dirname "$PROBE_APP")/chrome-sandbox"
+          test -f "$helper"; test ! -L "$helper"
+          sudo chown root:root "$helper"
+          sudo chmod 4755 "$helper"
+          test "$(stat -c "%u:%g:%a" "$helper")" = "0:0:4755"
+      - name: Real native sidebar keyboard and pointer controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check "$PROBE_ROOT/probe.mjs"
+          timeout 540s xvfb-run -a --server-args="-screen 0 1280x900x24" dbus-run-session -- node "$PROBE_ROOT/probe.mjs"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-left-sidebar-keyboard-source-${{ matrix.variant }}
+          path: ${{ runner.temp }}/orca-left-sidebar-keyboard-proof/artifacts/
+          retention-days: 7
+          if-no-files-found: warn
