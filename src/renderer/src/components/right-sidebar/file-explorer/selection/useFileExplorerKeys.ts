@@ -149,6 +149,17 @@ export function useFileExplorerKeys(opts: {
       if (!rightSidebarOpen || rightSidebarTab !== 'explorer' || inlineInputRef.current) {
         return
       }
+      // The native toolbar menu owns bare ArrowDown, not any Explorer row shortcut.
+      if (
+        e.key === 'ArrowDown' &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        document.activeElement?.closest('[data-explorer-toolbar] [aria-haspopup="menu"]')
+      ) {
+        return
+      }
       const platform = getShortcutPlatform()
       if (
         tryHandleFileExplorerFindShortcut({
