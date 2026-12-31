@@ -31,7 +31,7 @@ async function snapshot(name){
  const text=await page.locator('body').innerText({timeout:5000}).catch(e=>String(e))
  const controls=await page.locator('button:visible, [role=button]:visible, [role=option]:visible, input:visible').evaluateAll(els=>els.slice(0,150).map(e=>({text:(e.innerText??'').trim().slice(0,140),aria:e.getAttribute('aria-label'),title:e.getAttribute('title'),placeholder:e.getAttribute('placeholder')}))).catch(()=>[])
  writeFileSync(join(out,name+'.json'),JSON.stringify({url:page.url(),text,controls},null,2))
- record(name,{url:page.url(),text:text.slice(0,2500),controls:controls.slice(0,25)})
+ record(name,{url:page.url(),text:text.slice(0,2500),controls:controls.slice(0,120)})
 }
 async function cli(args,cwd=testRepo,quiet=false){
  try{const {stdout,stderr}=await run('orca-ide',args,{cwd,env,timeout:20000,maxBuffer:1000000});const value=JSON.parse(stdout);if(!quiet)record('cli '+args.join(' '),value);return value}
@@ -91,12 +91,14 @@ async function main(){
    const actual=await page.locator('.monaco-editor:visible .view-line').allTextContents()
    if(!actual.some(x=>x.replace(/\u00a0/g,' ').includes(kind==='git'?'hello Orca':'hello folder')))throw Error('Unexpected editor contents for '+kind)
  }
- const changes=page.locator('[data-slot="toggle-group-item"][aria-label="Changes"]:visible')
- const edit=page.locator('[data-slot="toggle-group-item"][aria-label="Edit"]:visible')
+ const changes=page.locator('button[aria-label="Changes"]:visible,button[aria-label="Uncommitted changes"]:visible,button[value="changes"]:visible')
+ const edit=page.locator('button[aria-label="Edit"]:visible,button[value="edit"]:visible')
  await register(testRepo,'git')
  await openProjectFile(testRepo,'git')
- await changes.waitFor({state:'visible',timeout:12000})
  await snapshot('03-git-editor')
+ await shot('03-git-editor-initial')
+ await changes.waitFor({state:'visible',timeout:12000})
+ if(await changes.count()!==1)throw Error('Git Changes control is not uniquely identified')
  await changes.hover();await delay(700);await shot('03-git-editor-changes-visible');
  // Read-only navigation of the existing diff; do not stage, discard or save.
  await changes.click()
@@ -104,6 +106,7 @@ async function main(){
  await snapshot('04-git-changes-diff')
  await shot('04-git-changes-diff')
  await edit.waitFor({state:'visible',timeout:12000})
+ if(await edit.count()!==1)throw Error('Edit control is not uniquely identified')
  await edit.click()
  await delay(500)
  await register(plainFolder,'folder')
