@@ -108,8 +108,12 @@ async function main(){
  await page.keyboard.press('Escape')
  if(!await waitFor(async()=>await menu.count()===0,5000))throw Error('Normal menu Escape close failed')
  // Pressing the same Radix trigger's standard ArrowDown should open the menu, not change selection.
- await more.focus()
+ const refresh=page.getByRole('button',{name:'Refresh Explorer',exact:true})
+ await refresh.focus()
+ await page.keyboard.press('Tab')
  const before=await readFocus()
+ if(before.aria!=='More Explorer Actions')throw Error('Native Tab did not reach the expected toolbar dropdown')
+ record('native-tab-control',{ok:true,focus:before})
  const selectedBefore=await page.locator('[data-file-explorer-row][data-selected="true"]:visible').allTextContents()
  await page.keyboard.press('ArrowDown')
  await delay(1000)
@@ -125,7 +129,7 @@ async function main(){
  const unchanged=JSON.stringify(selectedBefore)===JSON.stringify(selectedAfter)
  const expected=process.env.PROBE_EXPECT_FIXED==='1'
  record('actual-controls',{rowNavigation:!!rowControl,enterOpens:!!enterOpens,arrowDownOpens:opened,selectionUnchanged:unchanged,expectedFixed:expected})
- if(opened!==expected||(expected&&!unchanged)||(!expected&&!after.row))process.exitCode=1
+ if(opened!==expected||(expected&&!unchanged)||(!expected&&unchanged))process.exitCode=1
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));if(page)await snapshot('99-final-observation').catch(()=>{});process.exitCode=1}
 finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}}
