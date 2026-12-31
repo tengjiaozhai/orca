@@ -1,0 +1,68 @@
+# Fork-only exact contribution checkout; never part of the proposed production change.
+name: Verify root check-changed for Markdown Source docs
+on:
+  push:
+    branches: ['verify/docs-markdown-source-view-changed-20261231']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 75ab5408d41dd49783bc8540a621064a477f2242
+      PROD: 0b4fec3b604db73ec828734cccebbbd5267dd135
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select exact single-file docs contribution and verify clean checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/orca-markdown-doc-shortcut-changed"
+          mkdir -p "$proof/artifacts"
+          git checkout --detach "$PROD"
+          git diff --check "$BASE" "$PROD"
+          test "$(git diff --name-only "$BASE" "$PROD")" = "docs/site/content/docs/editing/markdown.mdx"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse HEAD)" = "$PROD"
+          git rev-parse HEAD | tee "$proof/artifacts/source-commit.txt"
+          git rev-parse HEAD^{tree} | tee "$proof/artifacts/source-tree.txt"
+          printf 'PROBE_ROOT=%s\n' "$proof" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: false
+          cache-pnpm-verification: false
+          persist-native-cache: false
+      - uses: ./.github/actions/prepare-native-runtime
+        with:
+          native-runtime: node
+          node-version: '24'
+          persist-native-cache: false
+      - name: Official root changed-file preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          timeout 1200s pnpm check:changed --base="$BASE" 2>&1 | tee "$PROBE_ROOT/artifacts/check-changed.log"
+          if grep -F 'Growth warnings above' "$PROBE_ROOT/artifacts/check-changed.log"; then exit 1; fi
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse HEAD)" = "$PROD"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: docs-markdown-source-changed-checks
+          path: ${{ runner.temp }}/orca-markdown-doc-shortcut-changed/artifacts/
+          retention-days: 7
