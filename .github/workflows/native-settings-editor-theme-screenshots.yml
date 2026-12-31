@@ -1,0 +1,41 @@
+name: Extract native editor-theme before and after screenshots
+on:
+  push:
+    branches: [verify/native-settings-editor-theme-screenshots-20261231]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  extract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-settings-editor-theme-search
+          path: before
+          run-id: 52949113984
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-settings-editor-theme-search-source-proof
+          path: after
+          run-id: 52949738718
+          github-token: ${{ github.token }}
+      - name: Verify exact screenshot bytes and provide chunks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import base64, hashlib, pathlib, struct
+          for label in ['before', 'after']:
+              p=pathlib.Path(label)/'dark-target.png'
+              data=p.read_bytes()
+              if data[:8] != b'\x89PNG\r\n\x1a\n': raise ValueError('Invalid PNG')
+              width,height=struct.unpack('>II',data[16:24])
+              assert (width,height)==(1280,900)
+              print(f'PNG-META {label} {len(data)} {width}x{height} {hashlib.sha256(data).hexdigest()}')
+              encoded=base64.b64encode(data).decode()
+              for index in range(0,len(encoded),3000):
+                  print(f'PNG-CHUNK {label} {index//3000:03d} {encoded[index:index+3000]}')
+          PY
