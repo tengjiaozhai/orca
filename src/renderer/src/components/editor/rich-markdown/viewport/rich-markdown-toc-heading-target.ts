@@ -9,17 +9,31 @@ const RICH_MARKDOWN_TOC_HEADING_SELECTOR = 'h1, h2, h3, h4, h5'
 // Image node views render alt text as an attribute, but the TOC title includes it.
 function headingText(root: Node): string {
   const parts: string[] = []
-  let underlined = false
+  let underlinedRun = ''
 
-  // Keep one delimiter pair for contiguous underlined text, even across other inline marks.
-  function append(value: string, underline: boolean): void {
-    if (!value) {
+  // The saved Markdown moves edge whitespace outside the underline delimiters.
+  function flushUnderlinedRun(): void {
+    if (!underlinedRun) {
       return
     }
-    if (underline !== underlined) {
-      parts.push('++')
-      underlined = underline
+    const core = underlinedRun.trim()
+    if (core) {
+      const lead = underlinedRun.slice(0, underlinedRun.length - underlinedRun.trimStart().length)
+      const tail = underlinedRun.slice(underlinedRun.trimEnd().length)
+      parts.push(lead, '++', core, '++', tail)
+    } else {
+      parts.push(underlinedRun)
     }
+    underlinedRun = ''
+  }
+
+  // Coalesce adjacent underlined text across nested marks, but not across an unmarked image.
+  function append(value: string, underline: boolean): void {
+    if (underline) {
+      underlinedRun += value
+      return
+    }
+    flushUnderlinedRun()
     parts.push(value)
   }
 
@@ -46,9 +60,7 @@ function headingText(root: Node): string {
   }
 
   visit(root, false)
-  if (underlined) {
-    parts.push('++')
-  }
+  flushUnderlinedRun()
   return parts.join('')
 }
 
