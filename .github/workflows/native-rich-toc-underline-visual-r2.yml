@@ -1,7 +1,7 @@
 name: Capture before screenshot on a native desktop after normal onboarding dismissal
 on:
   push:
-    branches: [verify/verify/native-rich-toc-underline-visual-r2-20261231]
+    branches: [verify/native-rich-toc-underline-visual-r2-20261231]
 permissions:
   contents: read
 jobs:
