@@ -80,7 +80,13 @@ async function main(){
 
 
  const openPicker=async()=>{
-   await page.keyboard.press('Control+Shift+M')
+   const opened=await cli(['file','open','README.md','--worktree','path:'+child,'--focus','--json'],child)
+   if(!opened?.ok)throw Error('Real editor open failed')
+   const sourceTab=page.locator('[data-tab-id]:visible').filter({hasText:'README.md'}).last()
+   await sourceTab.waitFor({state:'visible',timeout:20000});await sourceTab.click()
+   const dismiss=page.getByRole('button',{name:'Dismiss setup scripts'});if(await dismiss.isVisible().catch(()=>false))await dismiss.click()
+   const plus=page.getByRole('button',{name:'New tab',exact:true}).first();await plus.waitFor({state:'visible',timeout:10000});await plus.click()
+   const item=page.getByText('New Markdown',{exact:true}).first();await item.waitFor({state:'visible',timeout:10000});await item.click()
    const dlg=page.getByRole('dialog').filter({has:page.locator('[cmdk-input]')}).last()
    await dlg.waitFor({state:'visible',timeout:20000})
    return dlg
@@ -114,7 +120,7 @@ async function main(){
  if(!await visible('Blank Markdown')||!await visible('Meeting agenda'))throw Error('Clear query failed to restore normal listing')
  await page.keyboard.press('Escape')
  await delay(500)
- await page.keyboard.press('Control+,')
+ await page.getByRole('button',{name:'Settings',exact:true}).first().click()
  await delay(700)
  await snapshot('05-settings-open')
  const language=page.getByRole('button',{name:'Language',exact:true}).or(page.getByRole('combobox',{name:'Language',exact:true})).first()
@@ -124,12 +130,15 @@ async function main(){
  }
  if(!await waitFor(async()=>language.isVisible(),10000))throw Error('Language selector not visible; English evidence recorded')
  await language.click()
- const chinese=page.getByText('简体中文',{exact:true}).first()
+ const chinese=page.getByText(/中文.*简体|简体中文/).first()
  if(!await waitFor(async()=>chinese.isVisible(),7000))throw Error('Simplified Chinese choice not visible')
  await chinese.click()
  await delay(1000)
  await page.keyboard.press('Escape')
- await page.keyboard.press('Control+Shift+M')
+ await cli(['file','open','README.md','--worktree','path:'+child,'--focus','--json'],child)
+ await delay(800)
+ const localPlus=page.getByRole('button',{name:'新标签页',exact:true}).first();await localPlus.waitFor({state:'visible',timeout:10000});await localPlus.click()
+ const localItem=page.getByText('新 Markdown',{exact:true}).first();await localItem.waitFor({state:'visible',timeout:10000});await localItem.click()
  dlg=page.getByRole('dialog').filter({has:page.locator('[cmdk-input]')}).last()
  await dlg.waitFor({state:'visible',timeout:20000})
  input=dlg.locator('[cmdk-input]')
