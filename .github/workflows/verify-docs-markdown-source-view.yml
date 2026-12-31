@@ -1,0 +1,45 @@
+# Fork-only preflight: exact upstream Docs site PR check on the clean contribution commit.
+name: Verify docs Markdown Source correction
+on:
+  push:
+    branches: ['verify/docs-markdown-source-view-20261231']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: docs/site
+    steps:
+      - name: Checkout clean docs-only contribution commit
+        uses: actions/checkout@v6
+        with:
+          ref: '0b4fec3b604db73ec828734cccebbbd5267dd135'
+          filter: blob:none
+          sparse-checkout: |
+            docs/site
+          persist-credentials: false
+      - name: Setup pnpm
+        uses: pnpm/setup@v2
+        with:
+          working-directory: docs/site
+          install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: docs/site/package.json
+          package-manager-cache: false
+      - name: Install site dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check docs media budget and references
+        run: pnpm check:media
+      - name: Check docs SEO and internal links
+        run: pnpm check:seo
+      - name: Lint site
+        run: pnpm lint
+      - name: Typecheck site
+        run: pnpm exec tsc --noEmit --incremental false
+      - name: Build site
+        run: pnpm build
