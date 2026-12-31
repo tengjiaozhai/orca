@@ -1,0 +1,39 @@
+name: Transfer native sidebar resize before and after
+on:
+  push:
+    branches: ['verify/transfer-left-sidebar-keyboard-20261231']
+permissions:
+  actions: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: 18321569291
+          github-token: ${{ github.token }}
+          run-id: 52946089551
+          path: ${{ runner.temp }}/seam-before
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: 18321328476
+          github-token: ${{ github.token }}
+          run-id: 52946749928
+          path: ${{ runner.temp }}/seam-after
+      - name: Extract actual seeded native screenshots
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,base64,hashlib
+          from pathlib import Path
+          for state in ('before','after'):
+              paths=list((Path(os.environ['RUNNER_TEMP'])/('seam-'+state)).rglob('left-sidebar-keyboard.png'))
+              assert len(paths)==1
+              raw=paths[0].read_bytes()
+              assert raw.startswith(b'\x89PNG\r\n\x1a\n') and 1000<len(raw)<2000000
+              chunks=[raw[i:i+6000] for i in range(0,len(raw),6000)]
+              label='SEAM_'+state.upper()
+              print(label+'_META',len(raw),hashlib.sha256(raw).hexdigest(),len(chunks))
+              for i,c in enumerate(chunks):
+                  print(label+'_CHUNK',i,base64.b64encode(c).decode('ascii'))
+          PY
