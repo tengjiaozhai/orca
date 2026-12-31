@@ -31,14 +31,13 @@ async function inspectSearch(query,tag){
  record('ranked-result',{query,selected,top:options.slice(0,8)})
  await snapshot(tag+'-search-results')
  await search().press('Enter')
- const cleared=await waitFor(async()=>await search().inputValue()===''&&await list.count()===0,12000)
- if(!cleared)throw Error('Search navigation did not complete '+query)
  const reading=()=>page.evaluate(()=>Array.from(document.querySelectorAll('.settings-target-highlight')).map(el=>{const row=el.closest('[data-settings-search-title]')??el.querySelector('[data-settings-search-title]')??el;const r=row.getBoundingClientRect();return{id:el.id||row.id,title:row.getAttribute('data-settings-search-title'),text:el.innerText?.slice(0,300),rect:{top:r.top,bottom:r.bottom},visible:r.top<innerHeight&&r.bottom>0,focused:document.activeElement?.closest('[data-settings-search-title]')?.getAttribute('data-settings-search-title')??null}}))
  const highlighted=await waitFor(async()=>{const result=await reading();return result.some(x=>x.visible)?result:null},10000)
  if(!highlighted)throw Error('No visible highlighted target '+query)
- record('search-target',{query,selected,highlighted})
+ const values=await Promise.all(['Light editor theme','Dark editor theme'].map(label=>page.getByRole('button',{name:label,exact:true}).innerText({timeout:3000})))
+ record('search-target',{query,selected,highlighted,values,searchRetained:await search().inputValue()})
  await snapshot(tag+'-target')
- return {query,selected,highlighted}
+ return {query,selected,highlighted,values}
 }
 async function main(){
  const fd=openSync(join(out,'app.log'),'w')
@@ -75,7 +74,7 @@ async function main(){
  const isExact=(r,t)=>titleOf(r)===t&&r.highlighted.some(x=>x.visible)
  const expected=process.env.PROBE_EXPECT_FIXED==='1'
  record('summary',{dark:titleOf(dark),light:titleOf(light),generic:titleOf(generic),expectedFixed:expected,darkExact:isExact(dark,'Dark editor theme'),lightControl:isExact(light,'Light editor theme'),genericControl:isExact(generic,'Light editor theme')})
- if(isExact(dark,expected?'Dark editor theme':'Light editor theme')!==true||!isExact(light,'Light editor theme')||!isExact(generic,'Light editor theme'))process.exitCode=1
+ if(isExact(dark,expected?'Dark editor theme':'Light editor theme')!==true||!isExact(light,'Light editor theme')||!isExact(generic,'Light editor theme')||JSON.stringify(dark.values)!==JSON.stringify(light.values)||JSON.stringify(dark.values)!==JSON.stringify(generic.values))process.exitCode=1
 }
 try{await main()}catch(e){record('failure',String(e.stack??e));if(page&&session)await snapshot('final-observation').catch(()=>{});process.exitCode=1}
 finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(800);if(app.exitCode===null)app.kill('SIGKILL')}}
