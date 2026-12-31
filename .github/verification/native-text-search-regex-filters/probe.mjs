@@ -86,17 +86,22 @@ async function main(){
 
  const opened=await cli(['file','open','probe.txt','--worktree','path:'+child,'--focus','--json'],child)
  if(!opened?.ok)throw new Error('Actual editor open failed')
- const row=page.locator('[data-file-explorer-row]:visible').filter({has:page.getByText('probe.txt',{exact:true})})
- if(!await waitFor(async()=>await row.count()===1&&await row.isVisible(),15000))throw new Error('Actual Explorer file row not established')
- await row.click()
- await page.keyboard.press('Control+f')
- const input=page.getByRole('combobox',{name:'Search files',exact:true})
+
+ const folder=page.locator('[data-file-explorer-row]').filter({has:page.getByText('src',{exact:true})}).first()
+ if(!await waitFor(async()=>await folder.isVisible().catch(()=>false),15000))throw new Error('Actual Explorer folder unavailable')
+ await folder.click({button:'right',timeout:5000})
+ const menu=page.getByRole('menuitem',{name:/^Find in Folder/}).first()
+ if(!await waitFor(async()=>await menu.isVisible().catch(()=>false),8000))throw new Error('Actual Find in Folder menu unavailable')
+ await menu.click()
+ const input=page.locator('[data-file-search-input]:visible').first()
  if(!await waitFor(async()=>await input.isVisible(),10000))throw new Error('Actual file search field not established')
  await input.fill('endpoint')
+ const include=page.getByPlaceholder('e.g. *.ts, src/**'),exclude=page.getByPlaceholder('e.g. *.min.js, dist/**')
+ if(!await include.isVisible().catch(()=>false)){
  const toggle=page.getByRole('button',{name:/^Toggle search details/}).first()
  if(!await toggle.isVisible().catch(()=>false))throw new Error('Actual search filter toggle unavailable')
  await toggle.click()
- const include=page.getByPlaceholder('e.g. *.ts, src/**'),exclude=page.getByPlaceholder('e.g. *.min.js, dist/**')
+ }
  if(!await waitFor(async()=>await include.isVisible()&&await exclude.isVisible(),8000))throw new Error('Actual filter inputs unavailable')
  await include.fill('*.ts')
  await exclude.fill('*.test.ts')
