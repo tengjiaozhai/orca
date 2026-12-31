@@ -225,9 +225,18 @@ describe('import-path-resolver', () => {
     expect(buildRelativeImportCandidates('src/a.ts', '../../../etc/passwd', 'ecmascript')).toEqual(
       []
     )
-    expect(buildRelativeImportCandidates('src/a.ts', './utils.js', 'ecmascript')).toContain(
-      'src/utils.ts'
-    )
+    expect(buildRelativeImportCandidates('src/a.ts', './utils.js', 'ecmascript')).toEqual([
+      'src/utils.ts',
+      'src/utils.tsx',
+      'src/utils.js',
+      'src/utils.d.ts'
+    ])
+    expect(buildRelativeImportCandidates('src/a.js', './utils.js', 'ecmascript')).toEqual([
+      'src/utils.js',
+      'src/utils.ts',
+      'src/utils.tsx',
+      'src/utils.d.ts'
+    ])
     expect(joinWorktreePath('/repo/wt', 'src/utils.ts')).toBe('/repo/wt/src/utils.ts')
     expect(joinWorktreePath('C:\\Users\\dev\\repo', 'src/utils.ts')).toBe(
       'C:\\Users\\dev\\repo\\src\\utils.ts'
