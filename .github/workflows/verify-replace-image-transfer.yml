@@ -1,0 +1,39 @@
+name: Transfer native Replace before and after
+on:
+  push:
+    branches: ['verify/transfer-monaco-replace-proof-20261231']
+permissions:
+  actions: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: 18320052914
+          github-token: ${{ github.token }}
+          run-id: 52942429920
+          path: ${{ runner.temp }}/replace-before
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: 18320542600
+          github-token: ${{ github.token }}
+          run-id: 52941785046
+          path: ${{ runner.temp }}/replace-after
+      - name: Extract exact seeded native screenshots
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,base64,hashlib
+          from pathlib import Path
+          for state in ('before','after'):
+              paths=list((Path(os.environ['RUNNER_TEMP'])/('replace-'+state)).rglob('06-custom-replace-observation.png'))
+              assert len(paths)==1
+              raw=paths[0].read_bytes()
+              assert raw.startswith(b'\x89PNG\r\n\x1a\n') and 1000<len(raw)<2000000
+              chunks=[raw[i:i+6000] for i in range(0,len(raw),6000)]
+              label='REPLACE_'+state.upper()
+              print(label+'_META',len(raw),hashlib.sha256(raw).hexdigest(),len(chunks))
+              for i,c in enumerate(chunks):
+                  print(label+'_CHUNK',i,base64.b64encode(c).decode('ascii'))
+          PY
