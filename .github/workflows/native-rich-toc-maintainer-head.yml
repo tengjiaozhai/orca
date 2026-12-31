@@ -1,0 +1,90 @@
+name: Verify maintained underline outline navigation and literal controls
+on:
+  push:
+    branches: [verify/native-rich-toc-maintainer-head-20261231]
+permissions:
+  contents: read
+jobs:
+  native-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      PROD: 3a32e2d122d5723a8dadfade846c70bed880e42a
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PROBE_VERSION: 3a32e2d122d5723a8dadfade846c70bed880e42a
+      PROBE_EXPECT_FIXED: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 6
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Isolate exact verified source
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/orca-toc-review"
+          mkdir -p "$proof/artifacts" "$proof/playwright"
+          cp .github/verification/native-rich-toc-maintainer-head/probe.mjs "$proof/"
+          git checkout --detach "$PROD"
+          test "$(git rev-parse HEAD)" = "$PROD"
+          test -z "$(git status --porcelain)"
+          printf 'PROBE_ROOT=%s\n' "$proof" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+          restore-xterm-build: 'true'
+          cache-electron-package: 'true'
+      - name: Build exact source Electron desktop and CLI
+        shell: bash
+        env:
+          ORCA_CI_MAIN_SOURCEMAPS: '0'
+        run: |
+          set -euo pipefail
+          timeout 720s pnpm run build:electron-vite:parallel --mode e2e
+          timeout 300s pnpm build:cli
+          pnpm ensure:electron-runtime
+          app="$(node -p 'require("electron")')"
+          cli="$(node -p 'require("node:path").resolve(require("./package.json").bin.orca)')"
+          test -x "$app"; test -f "$cli"; test -f out/main/index.js; test -f out/renderer/index.html
+          printf 'PROBE_APP=%s\nPROBE_CLI=%s\nPROBE_APP_ROOT=%s\n' "$app" "$cli" "$PWD" >> "$GITHUB_ENV"
+          git rev-parse HEAD | tee "$PROBE_ROOT/artifacts/source-commit.txt"
+      - name: Install isolated native display and Playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 120s sudo apt-get update -qq
+          timeout 180s sudo apt-get install -y xvfb xauth xclip dbus-x11 libgtk-3-0t64 libnss3 libasound2t64
+          npm install --prefix "$PROBE_ROOT/playwright" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+      - name: Configure Electron sandbox helper (disposable runner)
+        shell: bash
+        run: |
+          set -euo pipefail
+          helper="$(dirname "$PROBE_APP")/chrome-sandbox"
+          test -f "$helper"; test ! -L "$helper"
+          sudo chown root:root "$helper"
+          sudo chmod 4755 "$helper"
+          test "$(stat -c "%u:%g:%a" "$helper")" = "0:0:4755"
+      - name: Real native desktop outline navigation
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check "$PROBE_ROOT/probe.mjs"
+          timeout 540s xvfb-run -a --server-args="-screen 0 1280x900x24" dbus-run-session -- node "$PROBE_ROOT/probe.mjs"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-rich-toc-maintainer-head
+          path: ${{ runner.temp }}/orca-toc-review/artifacts/
+          retention-days: 7
+          if-no-files-found: warn
