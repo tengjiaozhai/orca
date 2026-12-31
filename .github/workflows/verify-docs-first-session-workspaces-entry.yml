@@ -1,0 +1,91 @@
+# Fork-only checks; not part of the source-only documentation contribution.
+name: Verify first-session workspace onboarding documentation
+on:
+  push:
+    branches: ['verify/docs-first-session-workspaces-entry-20270101']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: aa9e55b726fa51ff5114ca25b786ca0cd799d279
+      PROD: ab81fdf8ecd369eca456f1579255760634e6093f
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select exact docs-only commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/orca-first-session-doc-checks"
+          mkdir -p "$proof"
+          git checkout --detach "$PROD"
+          git diff --check "$BASE" "$PROD"
+          test "$(git diff --name-only "$BASE" "$PROD")" = "$(printf '%s\n' docs/site/content/docs/first-session.mdx docs/site/content/docs/migrate-from-conductor.mdx)"
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse HEAD)" = "$PROD"
+          git rev-parse HEAD | tee "$proof/source-commit.txt"
+          git rev-parse HEAD^{tree} | tee "$proof/source-tree.txt"
+          printf 'PROOF_ROOT=%s\n' "$proof" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: false
+          cache-pnpm-verification: false
+          persist-native-cache: false
+      - uses: ./.github/actions/prepare-native-runtime
+        with:
+          native-runtime: node
+          node-version: '24'
+          persist-native-cache: false
+      - name: Official root changed checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm sync:localization-protected-copy
+          test -z "$(git status --porcelain)"
+          timeout 1200s pnpm check:changed --base="$BASE" 2>&1 | tee "$PROOF_ROOT/check-changed.log"
+          if grep -F 'Growth warnings above' "$PROOF_ROOT/check-changed.log"; then exit 1; fi
+          test -z "$(git status --porcelain)"
+      - name: Install docs site dependencies
+        working-directory: docs/site
+        run: |
+          node --version
+          pnpm --version
+          pnpm install --frozen-lockfile
+      - name: Check docs media budget and references
+        working-directory: docs/site
+        run: pnpm check:media
+      - name: Check docs SEO and internal links
+        working-directory: docs/site
+        run: pnpm check:seo
+      - name: Lint site
+        working-directory: docs/site
+        run: pnpm lint
+      - name: Typecheck site
+        working-directory: docs/site
+        run: pnpm exec tsc --noEmit --incremental false
+      - name: Build site (no deployment)
+        working-directory: docs/site
+        run: pnpm build
+      - name: Confirm source commit unchanged
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PROD"
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: docs-first-session-root-and-site-checks
+          path: ${{ env.PROOF_ROOT }}/
+          retention-days: 7
