@@ -1,0 +1,107 @@
+name: Verify native Settings editor theme search at exact source
+on:
+  push:
+    branches: [verify/native-settings-editor-theme-search-source-20261231]
+permissions:
+  contents: read
+jobs:
+  native-linux-and-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: 722da8f66595ef80258f1d4791462d5233370d4d
+      PROD: f1c2276352b5153235cd9eaacc34aa30d68f39a4
+      TREE: 0300a78651dc635d654b5ac19e35c1fa7a692f14
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PROBE_VERSION: 'source-f1c2276352b5'
+      PROBE_EXPECT_FIXED: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 4
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Isolate exact production commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PROD"
+          test "$(git rev-parse "$PROD^")" = "$BASE"
+          test "$(git rev-parse "$PROD^{tree}")" = "$TREE"
+          proof="$RUNNER_TEMP/orca-settings-editor-theme-search-source-proof"
+          mkdir -p "$proof/artifacts" "$proof/playwright"
+          cp .github/verification/native-settings-editor-theme-search-source/probe.mjs "$proof/"
+          git checkout --detach "$PROD"
+          git diff --check "$BASE" "$PROD"
+          test -z "$(git status --porcelain)"
+          git diff --name-only "$BASE" "$PROD" | tee "$proof/artifacts/source-files.txt"
+          test "$(git diff --name-only "$BASE" "$PROD" | wc -l)" -eq 2
+          printf 'PROBE_ROOT=%s\n' "$proof" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+          restore-xterm-build: 'true'
+          cache-electron-package: 'true'
+      - name: Official localization and source-only preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm sync:localization-catalog | tee "$PROBE_ROOT/artifacts/localization.log"
+          pnpm sync:localization-protected-copy | tee "$PROBE_ROOT/artifacts/protected-copy.log"
+          test -z "$(git status --porcelain)"
+          timeout 1200s pnpm check:changed --base="$BASE" 2>&1 | tee "$PROBE_ROOT/artifacts/check-changed.log"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test -z "$(git status --porcelain)"
+      - name: Build exact source Electron desktop and CLI
+        shell: bash
+        env:
+          ORCA_CI_MAIN_SOURCEMAPS: '0'
+        run: |
+          set -euo pipefail
+          timeout 720s pnpm run build:electron-vite:parallel --mode e2e
+          timeout 300s pnpm build:cli
+          pnpm ensure:electron-runtime
+          app="$(node -p 'require("electron")')"
+          cli="$(node -p 'require("node:path").resolve(require("./package.json").bin.orca)')"
+          test -x "$app"; test -f "$cli"; test -f out/main/index.js; test -f out/renderer/index.html
+          printf 'PROBE_APP=%s\nPROBE_CLI=%s\nPROBE_APP_ROOT=%s\n' "$app" "$cli" "$PWD" >> "$GITHUB_ENV"
+          git rev-parse HEAD | tee "$PROBE_ROOT/artifacts/source-commit.txt"
+      - name: Install isolated native display and Playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth dbus-x11 scrot libgtk-3-0t64 libnss3 libasound2t64
+          npm install --prefix "$PROBE_ROOT/playwright" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+      - name: Configure the Electron sandbox helper (disposable runner only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          helper="$(dirname "$PROBE_APP")/chrome-sandbox"
+          test -f "$helper"; test ! -L "$helper"
+          sudo chown root:root "$helper"
+          sudo chmod 4755 "$helper"
+          test "$(stat -c "%u:%g:%a" "$helper")" = "0:0:4755"
+      - name: Native patched source desktop through actual settings workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check "$PROBE_ROOT/probe.mjs"
+          timeout 540s xvfb-run -a --server-args="-screen 0 1280x900x24" dbus-run-session -- node "$PROBE_ROOT/probe.mjs"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-settings-editor-theme-search-source-proof
+          path: ${{ runner.temp }}/orca-settings-editor-theme-search-source-proof/artifacts/
+          retention-days: 7
+          if-no-files-found: warn
