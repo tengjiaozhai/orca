@@ -1,0 +1,31 @@
+name: Transfer native before screenshot
+on:
+  push:
+    branches: ['verify/transfer-toc-before-98423']
+permissions:
+  actions: read
+jobs:
+  screenshot-bytes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: 18320240438
+          github-token: ${{ github.token }}
+          run-id: 52938991929
+          path: ${{ runner.temp }}/toc-proof-before
+      - name: Extract exact synthetic native screenshot
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, base64, hashlib
+          from pathlib import Path
+          p=Path(os.environ['RUNNER_TEMP'])/'toc-proof-before'/'06-underline-navigation-observation.png'
+          raw=p.read_bytes()
+          assert raw.startswith(b'\x89PNG\r\n\x1a\n')
+          assert len(raw)==145396
+          chunks=[raw[i:i+6000] for i in range(0,len(raw),6000)]
+          print('TOC_BEFORE_META',len(raw),hashlib.sha256(raw).hexdigest(),len(chunks))
+          for i,c in enumerate(chunks):
+              print('TOC_BEFORE_CHUNK',i,base64.b64encode(c).decode('ascii'))
+          PY
