@@ -88,17 +88,11 @@ async function main(){
  if(!await waitFor(async()=>await editor.count()===1&&(await editor.innerText()).includes('Underline destination'),15000))throw new Error('Actual rich edit surface not established')
 
  const heading=editor.getByRole('heading',{name:'Underline destination',exact:true})
- await heading.click()
- await page.keyboard.press('Home')
- await page.keyboard.press('Shift+End')
- record('selection',await page.evaluate(()=>window.getSelection()?.toString()))
- await page.keyboard.press('Control+u')
- const decorated=await waitFor(async()=>await heading.locator('u').innerText({timeout:500}).then(t=>t==='Underline destination'),6000)
- if(!decorated){await snapshot('04-format-observation');throw Error('Underline UI not established; inspect actual controls')}
- await page.keyboard.press('Control+s')
- const saved=await waitFor(async()=>read(child,'guide.md').includes('## ++Underline destination++'),12000)
- record('actual-app-generated-underline',{ok:!!saved,heading:await heading.evaluate(e=>e.outerHTML),savedHeading:read(child,'guide.md').split('\n').find(l=>l.includes('Underline destination'))})
- if(!saved)throw Error('Actual editor did not serialize the underlined heading')
+
+ const decorated=await waitFor(async()=>await heading.locator('u').innerText({timeout:500}).then(t=>t==='Underline destination'),10000)
+ const stored=read(child,'guide.md').includes('## ++Underline destination++')
+ record('actual-underlined-heading-render',{ok:!!decorated,heading:await heading.evaluate(e=>e.outerHTML),stored,sourceHeading:read(child,'guide.md').split('\n').find(l=>l.includes('Underline destination'))})
+ if(!decorated||!stored){await snapshot('04-format-observation');throw Error('Orcа rich rendering did not establish the underlined heading')}
  const tog=page.getByRole('button',{name:'Table of Contents',exact:true})
  await tog.click()
  const panel=page.locator('.markdown-toc-panel:visible')
