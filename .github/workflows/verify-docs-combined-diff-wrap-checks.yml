@@ -1,0 +1,116 @@
+# Fork-only checks; not part of the source-only documentation contribution.
+name: Verify combined diff word wrap documentation
+on:
+  push:
+    branches: ['verify/docs-combined-diff-wrap-checks-20270101']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI: '1'
+      NO_COLOR: '1'
+      ORCA_PNPM_GLOBAL_VIRTUAL_STORE: '0'
+      GOMAXPROCS: '2'
+      RAYON_NUM_THREADS: '2'
+      BASE: dbdbd2c211b84d4998da4baccf19cb77242ee6bd
+      PROD: 2ced3f96a3793d3a15f89fe8aa64141b4d5b9603
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select exact docs-only commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/orca-combined-diff-wrap-doc-checks"
+          mkdir -p "$proof"
+          git checkout --detach "$PROD"
+          git diff --check "$BASE" "$PROD"
+          test "$(git diff --name-only "$BASE" "$PROD")" = "docs/site/content/docs/review/diff-viewer.mdx"
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse HEAD)" = "$PROD"
+          git rev-parse HEAD | tee "$proof/source-commit.txt"
+          git rev-parse HEAD^{tree} | tee "$proof/source-tree.txt"
+          printf 'PROOF_ROOT=%s\n' "$proof" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: false
+          cache-pnpm-verification: false
+          persist-native-cache: false
+      - uses: ./.github/actions/prepare-native-runtime
+        with:
+          native-runtime: node
+          node-version: '24'
+          persist-native-cache: false
+      - name: Official root changed checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm sync:localization-protected-copy
+          test -z "$(git status --porcelain)"
+          timeout 1200s pnpm check:changed --base="$BASE" 2>&1 | tee "$PROOF_ROOT/check-changed.log"
+          if grep -F 'Growth warnings above' "$PROOF_ROOT/check-changed.log"; then exit 1; fi
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: docs-combined-diff-wrap-root-checks
+          path: ${{ env.PROOF_ROOT }}/
+          retention-days: 7
+
+  site:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE: dbdbd2c211b84d4998da4baccf19cb77242ee6bd
+      PROD: 2ced3f96a3793d3a15f89fe8aa64141b4d5b9603
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select exact docs-only commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$PROD"
+          git diff --check "$BASE" "$PROD"
+          test "$(git diff --name-only "$BASE" "$PROD")" = "docs/site/content/docs/review/diff-viewer.mdx"
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse HEAD)" = "$PROD"
+          git rev-parse HEAD
+      - name: Setup pnpm
+        uses: pnpm/setup@v2
+        with:
+          working-directory: docs/site
+          install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: docs/site/package.json
+          package-manager-cache: false
+      - name: Install docs site dependencies
+        working-directory: docs/site
+        run: pnpm install --frozen-lockfile
+      - name: Check docs media budget and references
+        working-directory: docs/site
+        run: pnpm check:media
+      - name: Check docs SEO and internal links
+        working-directory: docs/site
+        run: pnpm check:seo
+      - name: Lint site
+        working-directory: docs/site
+        run: pnpm lint
+      - name: Typecheck site
+        working-directory: docs/site
+        run: pnpm exec tsc --noEmit --incremental false
+      - name: Build site (no deployment)
+        working-directory: docs/site
+        run: pnpm build
