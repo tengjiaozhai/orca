@@ -161,13 +161,22 @@ export function buildEcmascriptIndexCandidates(directory: string): string[] {
 }
 
 /** Expands a normalized worktree-relative base path into ordered TS/JS candidate file paths. */
-export function buildEcmascriptCandidatesForBase(resolvedBase: string): string[] {
+export function buildEcmascriptCandidatesForBase(
+  resolvedBase: string,
+  preferTypeScriptSource = false
+): string[] {
   const suffixMatch = /\.(mjs|cjs|jsx|js)$/i.exec(resolvedBase)
   if (suffixMatch) {
     const ext = suffixMatch[0].toLowerCase()
     const stem = resolvedBase.slice(0, -ext.length)
     const substitutions = ES_SUFFIX_SUBSTITUTIONS[ext] ?? [ext]
-    const result = [resolvedBase]
+    // Prefer the editable TypeScript source to its emitted JS when navigating from TypeScript.
+    const result = preferTypeScriptSource
+      ? substitutions
+          .filter((sub) => sub !== ext && !sub.startsWith('.d.'))
+          .map((sub) => `${stem}${sub}`)
+      : []
+    result.push(resolvedBase)
     for (const sub of substitutions) {
       const candidate = `${stem}${sub}`
       if (!result.includes(candidate)) {
@@ -217,7 +226,10 @@ export function buildRelativeImportCandidates(
   }
 
   if (family === 'ecmascript') {
-    return buildEcmascriptCandidatesForBase(resolvedBase)
+    return buildEcmascriptCandidatesForBase(
+      resolvedBase,
+      /\.(?:tsx?|[mc]ts)$/i.test(normalizedCurrent)
+    )
   }
 
   const lastSegment = resolvedBase.slice(resolvedBase.lastIndexOf('/') + 1)
