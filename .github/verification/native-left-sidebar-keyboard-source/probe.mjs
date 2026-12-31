@@ -155,8 +155,11 @@ async function main(){
    await page.keyboard.press('ArrowRight')
    const rightGrow=await waitFor(async()=>{const n=await width();return n===before+16?n:null},5000)
    if(!rightGrow)throw Error('Left keyboard right did not widen sixteen pixels')
-   const ariaNow=Number(await seam.getAttribute('aria-valuenow'))
-   if(ariaNow!==rightGrow)throw Error('ARIA width did not follow keyboard resize')
+   const ariaNow=await waitFor(async()=>{const n=Number(await seam.getAttribute('aria-valuenow'));return n===rightGrow?n:null},5000)
+   if(ariaNow!==rightGrow)throw Error('ARIA width did not follow keyboard resize after paint')
+   const readAX=async()=>{const {nodes}=await client.send('Accessibility.getPartialAXTree',{nodeId,fetchRelatives:false});const n=nodes.find(v=>v.backendDOMNodeId===domNode.backendNodeId)??nodes[0]; return Number(n?.value?.value)}
+   const axNow=await waitFor(async()=>{const n=await readAX();return n===rightGrow?n:null},5000)
+   if(axNow!==rightGrow)throw Error('Native AX width did not follow keyboard resize after paint')
    await page.keyboard.press('Shift+ArrowLeft')
    const leftAfterShift=await waitFor(async()=>{const n=await width();return n===Math.max(220,rightGrow-64)?n:null},5000)
    if(!leftAfterShift)throw Error('Left keyboard shift-arrow did not narrow/clamp')
@@ -168,12 +171,12 @@ async function main(){
    await page.keyboard.press('ArrowRight')
    const after=await waitFor(async()=>{const n=await width();return n===236?n:null},5000)
    if(!after)throw Error('Left separator does not resize from its lower limit')
-   record('left-key-controls',{before,rightGrow,ariaNow,leftAfterShift,max,min,after,focus:await focus()})
+   record('left-key-controls',{before,rightGrow,ariaNow,axNow,leftAfterShift,max,min,after,focus:await focus()})
  }else{
    if(nativeAX.role==='separator'||nativeAX.focusable)throw Error('Release seam already has expected accessibility semantics')
    record('left-key-unavailable',{width:await width(),focus:afterTab})
  }
- try{const shot=await Promise.race([client.send('Page.captureScreenshot',{format:'png',fromSurface:false,captureBeyondViewport:false}),delay(6000).then(()=>{throw Error('native capture timeout')})]);const png=Buffer.from(shot.data,'base64');writeFileSync(join(out,'left-sidebar-keyboard.png'),png);record('native-screenshot',{bytes:png.length})}catch(e){record('native-screenshot-error',String(e))}
+ try{await page.bringToFront();const shot=await Promise.race([client.send('Page.captureScreenshot',{format:'png',fromSurface:false,captureBeyondViewport:false}),delay(6000).then(()=>{throw Error('native capture timeout')})]);const png=Buffer.from(shot.data,'base64');writeFileSync(join(out,'left-sidebar-keyboard.png'),png);record('native-screenshot',{bytes:png.length})}catch(e){record('native-screenshot-error',String(e))}
  finally{await client.detach().catch(()=>{})}
  if(!existsSync(join(out,'left-sidebar-keyboard.png'))){try{await page.screenshot({path:join(out,'left-sidebar-keyboard.png'),timeout:6000});record('native-screenshot-fallback',{path:'left-sidebar-keyboard.png'})}catch(e){record('native-screenshot-fallback-error',String(e))}}
  record('actual-controls',{leftPointer:!!restored,rightKeyboard:!!rightRestored,tabReaches,axRole:nativeAX.role,axFocusable:nativeAX.focusable,expectedFixed:fixed})
