@@ -102,9 +102,45 @@ jobs:
             await closeNormalOnboarding()
            }
            await snapshot('02-after-onboarding')
-           await settings.waitFor({state:'visible',timeout:20000});await settings.click()
+           await settings.waitFor({state:'visible',timeout:20000})
+           const done=page.getByRole('button',{name:'Done',exact:true})
+           // Wait briefly for the ordinary delayed first-run sidebar-view prompt.
+           await waitFor(async()=>await done.isVisible(),8000)
+           if(await done.isVisible().catch(()=>false)){
+            await done.click();await done.waitFor({state:'hidden',timeout:10000})
+            record('sidebar-tour-completed','visible Done clicked')
+           }
+           const dismiss=page.getByRole('button',{name:'Dismiss tour',exact:true})
+           if(await dismiss.isVisible().catch(()=>false)){await dismiss.click();record('sidebar-tour-dismissed','visible Dismiss tour clicked')}
+           await snapshot('02a-ready-for-settings')
+           await settings.click()
+           await snapshot('02b-settings-menu')
+           const item=page.getByRole('menuitem',{name:'Settings',exact:true})
+           const visibleText=page.getByText('Settings',{exact:true}).filter({visible:true})
+           if(await item.isVisible().catch(()=>false))await item.click()
+           else if(await visibleText.count()===1)await visibleText.click()
+           else throw Error('Visible Settings menu entry is not unique')
+           const findAppearance=async()=>{
+            for(const ctx of browser.contexts())for(const p of ctx.pages()){
+             const button=p.getByRole('button',{name:'Appearance',exact:true})
+             if(await button.isVisible().catch(()=>false))return p
+             const tab=p.getByRole('tab',{name:'Appearance',exact:true})
+             if(await tab.isVisible().catch(()=>false))return p
+             const text=p.getByText('Appearance',{exact:true}).filter({visible:true})
+             if(await text.count()===1&&await text.isVisible().catch(()=>false))return p
+            }
+            return null
+           }
+           const appearancePage=await waitFor(findAppearance,20000)
+           if(!appearancePage)throw Error('Visible Appearance control unavailable')
+           page=appearancePage
+           await snapshot('02c-settings-page')
            const appearance=page.getByRole('button',{name:'Appearance',exact:true})
-           await appearance.waitFor({state:'visible',timeout:20000});await appearance.click()
+           const appearanceTab=page.getByRole('tab',{name:'Appearance',exact:true})
+           if(await appearance.isVisible().catch(()=>false))await appearance.click()
+           else if(await appearanceTab.isVisible().catch(()=>false))await appearanceTab.click()
+           else await page.getByText('Appearance',{exact:true}).filter({visible:true}).click()
+           await snapshot('02d-appearance')
            const image=page.getByAltText('Selected app icon',{exact:true})
            await image.waitFor({state:'visible',timeout:25000})
            await image.scrollIntoViewIfNeeded()
