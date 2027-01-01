@@ -1,0 +1,161 @@
+# Fork-only native UI proof; not part of the production contribution.
+name: Verify native app icon selection names
+on:
+  push:
+    branches: ['verify/native-app-icon-label-20270101']
+permissions:
+  contents: read
+jobs:
+  native-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PROBE_VERSION: 1.4.329
+      PROBE_EXPECT_FIXED: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: printf 'PROBE_ROOT=%s\n' "$RUNNER_TEMP/orca-app-icon-label-proof" >> "$GITHUB_ENV"
+      - name: Install and verify published package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROBE_ROOT/artifacts" "$PROBE_ROOT/playwright"
+          deb="$PROBE_ROOT/orca-ide_1.4.329_amd64.deb"
+          curl --fail --location --retry 2 --max-time 180 -o "$deb" "https://github.com/stablyai/orca/releases/download/v1.4.329/orca-ide_1.4.329_amd64.deb"
+          echo "ca5a2e44e23787ea479b81019942a16c2b41612802c9f63fcf0b38f29c807d3a  $deb" | sha256sum --check | tee "$PROBE_ROOT/artifacts/release-checksum.txt"
+          dpkg-deb -f "$deb" Package Version Architecture | tee "$PROBE_ROOT/artifacts/package-metadata.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y "$deb" xvfb xauth dbus-x11 xclip
+          dpkg-query -W -f='${Package} ${Version}\n' orca-ide | tee "$PROBE_ROOT/artifacts/installed-version.txt"
+          desktop="$(dpkg -L orca-ide | grep '/applications/.*\.desktop$' | head -1)"
+          app="$(python3 -c 'import configparser,shlex,sys;c=configparser.ConfigParser(interpolation=None);c.read(sys.argv[1]);print(shlex.split(c["Desktop Entry"]["Exec"])[0])' "$desktop")"
+          case "$app" in /*) ;; *) app="$(command -v "$app")";; esac
+          test -x "$app"
+          printf 'PROBE_APP=%s\n' "$app" >> "$GITHUB_ENV"
+          npm install --prefix "$PROBE_ROOT/playwright" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+      - name: Real app icon carousel accessibility proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$PROBE_ROOT/probe.mjs" <<'NODE'
+          import { createRequire } from 'node:module'
+          import { spawn } from 'node:child_process'
+          import { openSync, mkdirSync, writeFileSync } from 'node:fs'
+          import { join, resolve } from 'node:path'
+          const root=resolve(process.env.PROBE_ROOT), out=join(root,'artifacts')
+          mkdirSync(out,{recursive:true})
+          const {chromium}=createRequire(join(root,'playwright','package.json'))('playwright-core')
+          const safeEnvironment=Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(PATH|LANG|LC_[A-Z_]+|DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|USER|LOGNAME|SHELL|TERM|TMPDIR|CI|GDK_BACKEND)$/.test(key)))
+          const env={...safeEnvironment,HOME:join(root,'home'),XDG_CONFIG_HOME:join(root,'home','.config'),XDG_CACHE_HOME:join(root,'home','.cache'),XDG_DATA_HOME:join(root,'home','.local','share'),ORCA_USER_DATA_PATH:join(root,'profile'),ORCA_BACKGROUND_LAUNCH:'1'}
+          for(const path of [env.HOME,env.XDG_CONFIG_HOME,env.XDG_CACHE_HOME,env.XDG_DATA_HOME,env.ORCA_USER_DATA_PATH])mkdirSync(path,{recursive:true})
+          const delay=ms=>new Promise(r=>setTimeout(r,ms))
+          const records=[]
+          function record(name,value){records.push({name,value});console.log(JSON.stringify({name,value}));writeFileSync(join(out,'observations.json'),JSON.stringify(records,null,2))}
+          async function waitFor(fn,ms=30000){const end=Date.now()+ms;while(Date.now()<end){const x=await fn().catch(()=>null);if(x)return x;await delay(300)}return null}
+          let app,browser,page,session
+          async function snapshot(name){
+           const text=await page.locator('body').innerText({timeout:5000}).catch(e=>String(e))
+           const controls=await page.locator('button:visible,[role=button]:visible').evaluateAll(els=>els.slice(0,100).map(e=>({text:(e.innerText??'').trim().slice(0,140),aria:e.getAttribute('aria-label'),title:e.getAttribute('title')}))).catch(()=>[])
+           writeFileSync(join(out,name+'.json'),JSON.stringify({text,controls},null,2));record(name,{text:text.slice(0,2600),controls})
+          }
+          async function closeNormalOnboarding(){
+           const modal=page.locator('[data-onboarding-modal]')
+           if(await modal.isVisible().catch(()=>false)){
+             await page.keyboard.press('Escape')
+             const skip=page.getByRole('dialog',{name:'Skip onboarding?'}).getByRole('button',{name:'Skip',exact:true})
+             if(await skip.isVisible().catch(()=>false)){await skip.click();await waitFor(async()=>!(await modal.isVisible()),10000)}
+           }
+           const later=page.getByRole('button',{name:'Set up later',exact:true})
+           if(await later.isVisible().catch(()=>false)){
+             await later.click();await page.locator('[data-onboarding-overlay]').waitFor({state:'hidden',timeout:12000})
+             record('onboarding-dismissed','visible Set up later control used')
+           }
+          }
+          async function shot(name){
+           try {
+            const a=await Promise.race([session.send('Page.captureScreenshot',{format:'png',fromSurface:false,captureBeyondViewport:false}),delay(7000).then(()=>{throw Error('native screenshot timeout')})])
+            const bytes=Buffer.from(a.data,'base64');if(bytes.length<5000)throw Error('native screenshot too small');
+            writeFileSync(join(out,name+'.png'),bytes);record('native-screenshot',{name,bytes:bytes.length,width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)})
+           }catch(e){record('screenshot-unavailable',{name,error:String(e)})}
+          }
+          async function main(){
+           const fd=openSync(join(out,'app.log'),'w')
+           app=spawn(process.env.PROBE_APP,['--remote-debugging-port=9222','--remote-debugging-address=127.0.0.1','--user-data-dir='+env.ORCA_USER_DATA_PATH,'--ozone-platform=x11'],{env,cwd:root,stdio:['ignore',fd,fd]})
+           record('launch',{pid:app.pid,version:process.env.PROBE_VERSION,platform:process.platform,arch:process.arch})
+           if(!await waitFor(async()=>{const res=await fetch('http://127.0.0.1:9222/json/list',{signal:AbortSignal.timeout(1500)});return res.ok&&(await res.json()).some(t=>t.type==='page')},65000))throw Error('Packaged app not ready')
+           browser=await chromium.connectOverCDP('http://127.0.0.1:9222',{timeout:10000})
+           page=await waitFor(async()=>{for(const ctx of browser.contexts())for(const p of ctx.pages()){if(/^(file:|app:|orca:)/.test(p.url())){const t=await p.locator('body').innerText({timeout:1500}).catch(()=>null);if(t&&t.trim())return p}}return null},60000)
+           if(!page)throw Error('No packaged renderer')
+           await page.setViewportSize({width:1280,height:900})
+           await snapshot('01-startup')
+           await closeNormalOnboarding()
+           const settings=page.getByRole('button',{name:'Settings',exact:true})
+           if(!(await settings.isVisible().catch(()=>false))){
+            await waitFor(async()=>await page.getByRole('button',{name:'Set up later',exact:true}).isVisible(),12000)
+            await closeNormalOnboarding()
+           }
+           await snapshot('02-after-onboarding')
+           await settings.waitFor({state:'visible',timeout:20000});await settings.click()
+           const appearance=page.getByRole('button',{name:'Appearance',exact:true})
+           await appearance.waitFor({state:'visible',timeout:20000});await appearance.click()
+           const image=page.getByAltText('Selected app icon',{exact:true})
+           await image.waitFor({state:'visible',timeout:25000})
+           await image.scrollIntoViewIfNeeded()
+           const previous=page.getByRole('button',{name:'Previous icon',exact:true}), next=page.getByRole('button',{name:'Next icon',exact:true})
+           await previous.waitFor({state:'visible'});await next.waitFor({state:'visible'})
+           session=await browser.contexts()[0].newCDPSession(page)
+           await session.send('Accessibility.enable')
+           const current=async(name)=>{
+             const x=await image.evaluate(el=>({src:el.currentSrc,alt:el.alt,width:el.naturalWidth,height:el.naturalHeight,loaded:el.complete}))
+             const ax=await session.send('Accessibility.getFullAXTree')
+             const matches=ax.nodes.filter(n=>!n.ignored&&/selected app icon|previous icon|next icon|classic orca|watercolor orca|blue orca|custom icon/i.test(n.name?.value??'')).map(n=>({role:n.role?.value,name:n.name?.value,value:n.value?.value,properties:n.properties?.filter(x=>['live','atomic','focusable','focused'].includes(x.name))}))
+             const focus=await page.evaluate(()=>({role:document.activeElement?.getAttribute('role'),aria:document.activeElement?.getAttribute('aria-label')}))
+             const marker={name,image:x,focus,ax:matches,liveText:await page.locator('[aria-live]:visible,[role=status]:visible').evaluateAll(els=>els.map(e=>(e.innerText??'').trim()).filter(Boolean))}
+             writeFileSync(join(out,name+'-ax.json'),JSON.stringify(marker,null,2));record(name,marker);return marker
+           }
+           const initial=await current('03-first-icon')
+           if(!initial.image.loaded||initial.image.width===0)throw Error('First icon not decoded')
+           await shot('03-first-icon')
+           // Keyboard action through the visible carousel controls. Focus setup uses the actual Previous button,
+           // then a genuine Tab to the Next button followed by Enter.
+           await previous.focus();await page.keyboard.press('Tab')
+           const focused=await page.evaluate(()=>document.activeElement?.getAttribute('aria-label'))
+           if(focused!=='Next icon')throw Error('Tab order did not reach Next icon: '+focused)
+           await page.keyboard.press('Enter')
+           if(!await waitFor(async()=>await image.evaluate(e=>e.currentSrc!==initial.image.src&&e.complete&&e.naturalWidth>0),12000))throw Error('Next icon did not change')
+           const second=await current('04-next-icon')
+           await page.keyboard.press('Enter')
+           if(!await waitFor(async()=>await image.evaluate(e=>e.currentSrc!==second.image.src&&e.complete&&e.naturalWidth>0),12000))throw Error('Second keyboard Next did not change')
+           const third=await current('05-third-icon')
+           // Verify ordinary pointer control and wrap without modifying user files or importing any icon.
+           await next.click()
+           if(!await waitFor(async()=>await image.evaluate(e=>e.currentSrc===initial.image.src&&e.complete),12000))throw Error('Normal click did not wrap')
+           const fourth=await current('06-wrap-icon')
+           await previous.click()
+           if(!await waitFor(async()=>await image.evaluate(e=>e.currentSrc===third.image.src&&e.complete),12000))throw Error('Previous icon did not restore third')
+           const last=await current('07-mouse-previous')
+           await shot('07-mouse-previous')
+           const distinct=new Set([initial.image.src,second.image.src,third.image.src]).size===3
+           const states=[initial,second,third,fourth,last]
+           const unchangedGeneric=states.every(x=>x.ax.some(n=>n.role==='image'&&n.name==='Selected app icon')&&!x.ax.some(n=>/(classic|watercolor|blue) orca/i.test(n.name??''))&&!x.liveText.some(t=>/(classic|watercolor|blue) orca/i.test(t)))
+           const noNameVisible=!(await page.locator('body').innerText()).match(/Classic Orca|Watercolor Orca|Blue Orca/i)
+           record('result',{distinct,keyboardChanged:true,ordinaryMouseWrap:true,unchangedGeneric,noNameVisible})
+           if(!distinct||!unchangedGeneric||!noNameVisible)throw Error('Evidence does not establish missing selection name')
+          }
+          try{await main()}catch(e){record('failure',String(e.stack??e));if(page)await snapshot('99-final-observation').catch(()=>{});process.exitCode=1}
+          finally{await session?.detach().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}await browser?.close().catch(()=>{})}
+          NODE
+          timeout 420s xvfb-run -a --server-args="-screen 0 1280x900x24" dbus-run-session -- node "$PROBE_ROOT/probe.mjs"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-app-icon-label-baseline
+          path: ${{ env.PROBE_ROOT }}/artifacts/
+          retention-days: 7
