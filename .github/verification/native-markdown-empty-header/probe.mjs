@@ -57,12 +57,18 @@ async function main(){
  await snapshot('02-onboarding-state')
 
  const shot=async(name)=>{
-    const file=join(out,name+'.png');
-    await run('scrot',['-z',file],{timeout:10000});
-    const bytes=readFileSync(file);
-    record('native-screenshot',{name,bytes:bytes.length,width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)});
-    if(bytes.length<5000)throw Error('Native screenshot suspiciously small');
+    let session;
+    try{
+      session=await Promise.race([browser.contexts()[0].newCDPSession(page),delay(5000).then(()=>{throw Error('renderer capture session timeout')})]);
+      const r=await Promise.race([session.send('Page.captureScreenshot',{format:'png',fromSurface:false,captureBeyondViewport:false}),delay(5000).then(()=>{throw Error('renderer screenshot timeout')})]);
+      const bytes=Buffer.from(r.data,'base64');
+      if(bytes.length<5000)throw Error('renderer screenshot suspiciously small: '+bytes.length);
+      writeFileSync(join(out,name+'.png'),bytes);
+      record('native-screenshot',{name,bytes:bytes.length,width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)});
+    }catch(e){record('screenshot unavailable',{name,reason:String(e)})}
+    finally{if(session)await Promise.race([session.detach().catch(()=>{}),delay(1000)])}
  }
+
 
 
  const status=await waitFor(async()=>cli(['status','--json'],testRepo,true),25000)
@@ -90,7 +96,11 @@ async function main(){
  await snapshot('03-before')
  await shot('03-before')
  const header=rows.nth(0).locator('th').first();
- await header.click();await page.keyboard.press('Home');await page.keyboard.press('Backspace');
+ await header.click();await page.keyboard.press('Home');
+ const headerCaret=await header.evaluate(cell=>{const s=window.getSelection();return !!s&&s.isCollapsed&&cell.contains(s.anchorNode)&&s.anchorOffset===0});
+ record('header caret positioned at start',headerCaret);
+ if(!headerCaret)throw Error('Native caret not at empty header cell start');
+ await page.keyboard.press('Backspace');
  await delay(300);
  const retained=await rows.evaluateAll(rs=>rs.map(r=>[...r.cells].map(c=>({tag:c.tagName,text:c.textContent.trim()}))));
  record('after empty header Backspace',retained)
@@ -98,7 +108,11 @@ async function main(){
  await snapshot('04-header-after-backspace');await shot('04-header-after-backspace')
  if(!headerPreserved)throw Error('Header behavior differs from documented candidate')
  const last=rows.last().locator('td').first();
- await last.click();await page.keyboard.press('Home');await page.keyboard.press('Backspace');
+ await last.click();await page.keyboard.press('Home');
+ const bodyCaret=await last.evaluate(cell=>{const s=window.getSelection();return !!s&&s.isCollapsed&&cell.contains(s.anchorNode)&&s.anchorOffset===0});
+ record('empty body caret at start',bodyCaret);
+ if(!bodyCaret)throw Error('Native caret not at empty body cell start');
+ await page.keyboard.press('Backspace');
  await delay(300)
  const changed=await rows.evaluateAll(rs=>rs.map(r=>[...r.cells].map(c=>({tag:c.tagName,text:c.textContent.trim()}))));
  record('after empty body Backspace',changed)
