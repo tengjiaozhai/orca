@@ -1,0 +1,91 @@
+name: Verify ordinary local Git worktree lifecycle
+on:
+  push:
+    branches: ['verify/local-worktree-lifecycle-20270102']
+permissions:
+  contents: read
+jobs:
+  release-cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Install checksum-verified published release
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="$RUNNER_TEMP/orca-ide_1.4.329_amd64.deb"
+          curl --fail --location --retry 2 --max-time 180 -o "$deb" "https://github.com/stablyai/orca/releases/download/v1.4.329/orca-ide_1.4.329_amd64.deb"
+          echo "ca5a2e44e23787ea479b81019942a16c2b41612802c9f63fcf0b38f29c807d3a  $deb" | sha256sum --check
+          sudo apt-get update -qq
+          sudo apt-get install -y "$deb" xvfb xauth dbus-x11
+          dpkg-query -W -f='${Package} ${Version}\n' orca-ide
+      - name: Ordinary local Git worktree creation and metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/orca-worktree-lifecycle-qa"
+          mkdir -p "$root"/{home,profile,folder-example,git-example,artifacts}
+          git -C "$root/git-example" init -b main
+          git -C "$root/git-example" config user.name Fixture
+          git -C "$root/git-example" config user.email fixture@example.invalid
+          printf 'demo\n' > "$root/git-example/README.md"
+          git -C "$root/git-example" add README.md
+          git -C "$root/git-example" commit -m 'Seed local test project'
+          cat >"$root/probe.sh" <<'SCRIPT'
+          set -euo pipefail
+          root="$RUNNER_TEMP/orca-worktree-lifecycle-qa"
+          export HOME="$root/home" XDG_CONFIG_HOME="$root/home/.config" XDG_CACHE_HOME="$root/home/.cache" XDG_DATA_HOME="$root/home/.local/share" ORCA_USER_DATA_PATH="$root/profile"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
+          orca-ide --version
+          orca-ide serve --bind 127.0.0.1 --port 17689 --no-pairing >"$root/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          ready=0
+          for i in $(seq 1 40); do
+            if orca-ide status --json >"$root/artifacts/status.json" 2>/dev/null &&
+                python -c 'import json,sys; j=json.load(open(sys.argv[1])); sys.exit(not j.get("result",{}).get("runtime",{}).get("reachable",False))' "$root/artifacts/status.json"; then
+              ready=1
+              break
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::Published runtime did not become reachable in clean local fixture"
+            exit 1
+          fi
+          capture() {
+            label="$1"
+            shift
+            set +e
+            "$@" >"$root/artifacts/$label.json" 2>"$root/artifacts/$label.stderr"
+            ec=$?
+            set -e
+            printf '%s exit=%s\n' "$label" "$ec" | tee -a "$root/artifacts/outcomes.txt"
+            cat "$root/artifacts/$label.json"
+          }
+          capture git-add orca-ide repo add --path "$root/git-example" --json
+          repo_id=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["repo"]["id"])' "$root/artifacts/git-add.json")
+          capture root-show orca-ide worktree show --worktree "path:$root/git-example" --json
+          capture create orca-ide worktree create --repo "id:$repo_id" --name "Release Notes" --branch release-notes-demo --base-branch main --setup skip --no-parent --json
+          capture created-show orca-ide worktree show --worktree branch:release-notes-demo --json
+          created_path=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["worktree"]["path"])' "$root/artifacts/created-show.json")
+          test -f "$created_path/README.md"
+          git -C "$created_path" branch --show-current
+          git -C "$created_path" status --porcelain
+          (cd "$created_path" && capture current orca-ide worktree current --json)
+          capture mark orca-ide worktree set --worktree branch:release-notes-demo --comment "Ready for review" --workspace-status in-review --unread --json
+          capture marked-show orca-ide worktree show --worktree branch:release-notes-demo --json
+          capture clear-unread orca-ide worktree set --worktree branch:release-notes-demo --read --json
+          capture final-show orca-ide worktree show --worktree branch:release-notes-demo --json
+          capture root-control orca-ide worktree show --worktree "path:$root/git-example" --json
+          test -z "$(git -C "$created_path" status --porcelain)"
+          test -z "$(git -C "$root/git-example" status --porcelain)"
+          SCRIPT
+          timeout 180s xvfb-run -a dbus-run-session -- bash -c 'exec env -i PATH="$PATH" RUNNER_TEMP="$RUNNER_TEMP" HOME="$HOME" DISPLAY="$DISPLAY" XAUTHORITY="${XAUTHORITY:-}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" USER="${USER:-runner}" LOGNAME="${LOGNAME:-runner}" bash "$1"' -- "$root/probe.sh"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-release-worktree-lifecycle
+          path: ${{ runner.temp }}/orca-worktree-lifecycle-qa/artifacts/
+          retention-days: 7
