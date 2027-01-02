@@ -70,7 +70,7 @@ jobs:
           capture git-set orca-ide worktree set --worktree "path:$root/git-example" --pr 123 --json
           capture git-after orca-ide worktree show --worktree "path:$root/git-example" --json
           SCRIPT
-          timeout 180s xvfb-run -a dbus-run-session -- env -i PATH="$PATH" RUNNER_TEMP="$RUNNER_TEMP" HOME="$root/home" DISPLAY="$DISPLAY" bash "$root/probe.sh"
+          timeout 180s xvfb-run -a dbus-run-session -- bash -c 'exec env -i PATH="$PATH" RUNNER_TEMP="$RUNNER_TEMP" HOME="$HOME" DISPLAY="$DISPLAY" XAUTHORITY="${XAUTHORITY:-}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" USER="${USER:-runner}" LOGNAME="${LOGNAME:-runner}" bash "$1"' -- "$root/probe.sh"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
