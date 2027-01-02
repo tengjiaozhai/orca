@@ -1,0 +1,151 @@
+name: Verify v1.4.330 local Markdown starters
+on:
+  push:
+    branches: ['verify/release-330-markdown-starters-20270102']
+permissions:
+  contents: read
+jobs:
+  native-markdown:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Install checksum verified published package
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/orca-markdown-starters"
+          mkdir -p "$root/artifacts" "$root/playwright"
+          deb="$root/orca-ide_1.4.330_amd64.deb"
+          curl --fail --location --retry 2 --max-time 180 -o "$deb" "https://github.com/stablyai/orca/releases/download/v1.4.330/orca-ide_1.4.330_amd64.deb"
+          echo "d0e10c38fe200b91e4f1fa4452aa846d52432106bac66880a150c24fd1fc5045  $deb" | sha256sum --check
+          sudo apt-get update -qq
+          sudo apt-get install -y "$deb" xvfb xauth dbus-x11 scrot
+          dpkg-query -W orca-ide
+          npm install --prefix "$root/playwright" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+          test -x /opt/Orca/orca-ide
+      - name: Native local Markdown editing and controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/orca-markdown-starters"
+          export PROBE_ROOT="$root" PROBE_APP="/opt/Orca/orca-ide" PROBE_VERSION="v1.4.330"
+          cat >"$root/probe.mjs" <<'SCRIPT'
+          import { createRequire } from 'node:module'
+          import { promisify } from 'node:util'
+          const run=promisify(execFile)
+          import { spawn, execFileSync, execFile } from 'node:child_process'
+          import { openSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+          import { join, resolve } from 'node:path'
+          const root=resolve(process.env.PROBE_ROOT)
+          const out=join(root,'artifacts');mkdirSync(out,{recursive:true})
+          const require=createRequire(join(root,'playwright','package.json'))
+          const { chromium }=require('playwright-core')
+          const safeEnvironment=Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(PATH|LANG|LC_[A-Z_]+|DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|USER|LOGNAME|SHELL|TERM|TMPDIR|CI|GDK_BACKEND)$/.test(key)))
+          const env={...safeEnvironment, HOME:join(root,'home'),XDG_CONFIG_HOME:join(root,'home','.config'),XDG_CACHE_HOME:join(root,'home','.cache'),XDG_DATA_HOME:join(root,'home','.local','share'),ORCA_USER_DATA_PATH:join(root,'profile'),ORCA_DEV_USER_DATA_PATH:join(root,'profile'),ORCA_BACKGROUND_LAUNCH:'1'}
+          for(const key of Object.keys(env))if(/^(?:GH_TOKEN|GITHUB_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|CODEX_API_KEY)$/.test(key))delete env[key]
+          for(const p of [env.HOME,env.XDG_CONFIG_HOME,env.XDG_CACHE_HOME,env.XDG_DATA_HOME,env.ORCA_USER_DATA_PATH])mkdirSync(p,{recursive:true})
+          const delay=ms=>new Promise(r=>setTimeout(r,ms))
+          const records=[]
+          function record(name,value){const row={name,value};records.push(row);console.log(JSON.stringify(row));writeFileSync(join(out,'observations.json'),JSON.stringify(records,null,2))}
+          let app,browser,page
+          async function snapshot(name){
+           const text=await page.locator('body').innerText({timeout:5000}).catch(e=>String(e))
+           const controls=await page.locator('button:visible, [role=button]:visible, [role=option]:visible, input:visible').evaluateAll(els=>els.slice(0,150).map(e=>({text:(e.innerText??'').trim().slice(0,140),aria:e.getAttribute('aria-label'),title:e.getAttribute('title'),placeholder:e.getAttribute('placeholder')}))).catch(()=>[])
+           writeFileSync(join(out,name+'.json'),JSON.stringify({url:page.url(),text,controls},null,2))
+           // Actual native screenshots follow the interaction.
+           record(name,{url:page.url(),text:text.slice(0,2500),controls:controls.slice(0,25)})
+          }
+          async function waitFor(fn,ms=30000){const end=Date.now()+ms;while(Date.now()<end){const x=await fn().catch(()=>null);if(x)return x;await delay(750)}return null}
+          async function main(){
+           const fd=openSync(join(out,'app.log'),'w')
+           app=spawn(process.env.PROBE_APP,['--remote-debugging-port=9222','--remote-debugging-address=127.0.0.1',`--user-data-dir=${env.ORCA_USER_DATA_PATH}`,'--ozone-platform=x11'],{env,cwd:root,stdio:['ignore',fd,fd]})
+           record('launch',{pid:app.pid,version:process.env.PROBE_VERSION,platform:process.platform,arch:process.arch})
+           const ready=await waitFor(async()=>{const response=await fetch('http://127.0.0.1:9222/json/list',{signal:AbortSignal.timeout(1500)});return response.ok&&(await response.json()).some(t=>t.type==='page')},65000)
+           if(!ready)throw new Error('Packaged app did not expose a renderer CDP endpoint before timeout')
+           browser=await chromium.connectOverCDP('http://127.0.0.1:9222',{timeout:10000})
+           page=await waitFor(async()=>{for(const ctx of browser.contexts())for(const candidate of ctx.pages()){const u=candidate.url();if(u.startsWith('file:')||u.startsWith('app:')||u.startsWith('orca:')){const body=await candidate.locator('body').innerText({timeout:1500}).catch(()=>null);if(body&&body.trim())return candidate}}return null},60000)
+           if(!page)throw new Error('No packaged Orca application renderer became ready')
+           await page.setViewportSize({width:1280,height:900})
+           await snapshot('01-native-startup')
+           // Wait for the normal onboarding screen to finish mounting, then use its visible dismissal.
+           const overlay=page.locator('[data-onboarding-overlay="true"]');
+           await overlay.waitFor({state:'visible',timeout:30000});
+           const setUpLater=page.getByRole('button',{name:'Set up later',exact:true});
+           await setUpLater.waitFor({state:'visible',timeout:15000});
+           await setUpLater.click();
+           await overlay.waitFor({state:'hidden',timeout:20000});
+           record('ordinary-onboarding-dismissal',{button:'Set up later',overlayHidden:true});
+           await snapshot('02-onboarding-state')
+          
+          
+           const shot=async(name)=>{
+             // Real behavior is recorded before each separate image attempt.
+             await snapshot(name)
+             let png=await page.screenshot({path:join(out,name+'.png'),timeout:12000}).catch(e=>{record('screenshot-error',{name,error:String(e)});return null})
+             if(!png){
+               try{
+                 await page.bringToFront()
+                 execFileSync('scrot',['--overwrite',join(out,name+'.png')],{env,timeout:10000})
+                 png=readFileSync(join(out,name+'.png'))
+                 record('native-display-screenshot',{name,bytes:png.length})
+               }catch(e){record('native-display-screenshot-error',{name,error:String(e)})}
+             }
+             record('image-capture',{name,plausible:!!png&&png.length>5000&&png.readUInt32BE(16)>=800&&png.readUInt32BE(20)>=600,width:png?.readUInt32BE(16),height:png?.readUInt32BE(20)})
+           }
+           const repo=join(root,'project');mkdirSync(repo,{recursive:true})
+           const git=(...args)=>execFileSync('git',args,{cwd:repo,env,encoding:'utf8'}).trim()
+           git('init','-qb','main');git('config','user.name','Desktop Test');git('config','user.email','desktop-test@example.invalid')
+           writeFileSync(join(repo,'control.md'),'# Existing document\n\nExisting content, please keep.\n')
+           writeFileSync(join(repo,'empty.md'),'')
+           git('add','-A');git('commit','-qm','Seed local test files')
+           async function cli(args, cwd=repo, quiet=false){
+             const {stdout}=await run('orca-ide',args,{cwd,env,timeout:25000,maxBuffer:1000000})
+             const result=JSON.parse(stdout);if(!quiet)record('cli '+args[0]+' '+args[1],{ok:result.ok,result:result.result})
+             if(!result.ok)throw Error('normal CLI operation failed: '+args.join(' '))
+             return result
+           }
+           if(!await waitFor(()=>cli(['status','--json'],repo,true),30000))throw Error('native app CLI not ready')
+           const added=await cli(['repo','add','--path',repo,'--json'])
+           const created=await cli(['worktree','create','--repo','id:'+added.result.repo.id,'--name','markdown-preview','--branch','markdown-preview','--base-branch','main','--setup','skip','--no-parent','--json'])
+           const worktree=created.result.worktree.path
+           await cli(['worktree','activate','--worktree','path:'+worktree,'--json'])
+           const open=async name=>cli(['file','open',name,'--worktree','path:'+worktree,'--focus','--json'],worktree)
+           await open('control.md')
+           if(!await waitFor(async()=>await page.getByText('Existing content, please keep.',{exact:true}).isVisible(),30000))throw Error('Nonempty Markdown control not rendered')
+           const starter=page.locator('[data-page-starter]:visible')
+           const controlCount=await starter.count()
+           await shot('03-existing-markdown-control')
+           record('control-before',{starterCount:controlCount})
+           await open('empty.md')
+           let startersPresent=Boolean(await waitFor(async()=>await starter.count()>0,15000))
+           await shot('04-empty-markdown')
+           record('empty-markdown-state',{starterCount:await starter.count(),startersPresent})
+           const todo=page.getByRole('button',{name:'To-do list',exact:true})
+           if(startersPresent&&await todo.isVisible()){
+             await todo.click()
+             await waitFor(async()=>await starter.count()===0,10000)
+             await shot('05-starter-applied')
+             await page.keyboard.press('Control+s')
+             let persisted=Boolean(await waitFor(async()=>readFileSync(join(worktree,'empty.md'),'utf8').trim().length>0,15000))
+             record('starter-result',{persisted,markdown:readFileSync(join(worktree,'empty.md'),'utf8'),remainingStarterCount:await starter.count()})
+           } else {
+             record('starter-result',{actionNotAttempted:true,reason:'No visible To-do list starter in existing zero-byte file; inspect actual editor mode and current source before interpreting.'})
+           }
+           await open('control.md')
+           const normalControl=Boolean(await waitFor(async()=>await page.getByText('Existing content, please keep.',{exact:true}).isVisible(),20000))
+           const diskUnchanged=readFileSync(join(worktree,'control.md'),'utf8')==='# Existing document\n\nExisting content, please keep.\n'
+           await shot('06-control-reopened')
+           record('normal-control-after',{normalControl,diskUnchanged,starterCount:await starter.count()})
+           if(!normalControl||!diskUnchanged)throw Error('Normal nonempty Markdown control did not pass')
+          }
+          try{await main()}catch(e){record('failure',String(e.stack??e));if(page)await snapshot('99-final-observation').catch(()=>{});process.exitCode=1}
+          finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill('SIGTERM');await delay(1000);if(app.exitCode===null)app.kill('SIGKILL')}}
+          
+          SCRIPT
+          timeout 420s xvfb-run -a --server-args="-screen 0 1280x900x24" dbus-run-session -- node "$root/probe.mjs"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-markdown-release-observations
+          path: ${{ runner.temp }}/orca-markdown-starters/artifacts/
+          retention-days: 7
