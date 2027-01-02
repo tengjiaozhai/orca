@@ -131,6 +131,19 @@ jobs:
            } else {
              record('starter-result',{actionNotAttempted:true,reason:'No visible To-do list starter in existing zero-byte file; inspect actual editor mode and current source before interpreting.'})
            }
+           // Positive control: newly-created untitled Markdown is the intended product entry.
+           await page.keyboard.press('Control+Shift+M')
+           const blank=page.getByText('Blank Markdown',{exact:true})
+           if(await waitFor(async()=>await blank.isVisible().catch(()=>false),4000))await blank.click()
+           const newStarter=Boolean(await waitFor(async()=>await starter.count()>0,20000))
+           record('new-markdown-starters',{visible:newStarter,count:await starter.count()})
+           await shot('05a-new-markdown-starters')
+           if(newStarter&&await todo.isVisible()){
+             await todo.click()
+             const applied=Boolean(await waitFor(async()=>await starter.count()===0,10000))
+             await shot('05b-new-markdown-starter-applied')
+             record('new-markdown-starter-applied',{applied,remainingStarterCount:await starter.count(),visibleText:(await page.locator('body').innerText()).slice(0,2500)})
+           }
            await open('control.md')
            const normalControl=Boolean(await waitFor(async()=>await page.getByText('Existing content, please keep.',{exact:true}).isVisible(),20000))
            const diskUnchanged=readFileSync(join(worktree,'control.md'),'utf8')==='# Existing document\n\nExisting content, please keep.\n'
