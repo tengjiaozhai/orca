@@ -1,0 +1,79 @@
+name: Verify published folder workspace CLI documentation
+on:
+  push:
+    branches: ['verify/normal-folder-workspace-cli-20270102']
+permissions:
+  contents: read
+jobs:
+  release-cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Install checksum-verified published release
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="$RUNNER_TEMP/orca-ide_1.4.329_amd64.deb"
+          curl --fail --location --retry 2 --max-time 180 -o "$deb" "https://github.com/stablyai/orca/releases/download/v1.4.329/orca-ide_1.4.329_amd64.deb"
+          echo "ca5a2e44e23787ea479b81019942a16c2b41612802c9f63fcf0b38f29c807d3a  $deb" | sha256sum --check
+          sudo apt-get update -qq
+          sudo apt-get install -y "$deb" xvfb xauth dbus-x11
+          dpkg-query -W -f='${Package} ${Version}\n' orca-ide
+      - name: Ordinary local folder and Git workspace metadata workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/orca-folder-cli-qa"
+          mkdir -p "$root"/{home,profile,folder-example,git-example,artifacts}
+          git -C "$root/git-example" init -b main
+          git -C "$root/git-example" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -m 'Seed local test project'
+          cat >"$root/probe.sh" <<'SCRIPT'
+          set -euo pipefail
+          root="$RUNNER_TEMP/orca-folder-cli-qa"
+          export HOME="$root/home" XDG_CONFIG_HOME="$root/home/.config" XDG_CACHE_HOME="$root/home/.cache" XDG_DATA_HOME="$root/home/.local/share" ORCA_USER_DATA_PATH="$root/profile"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
+          orca-ide --version
+          orca-ide serve --bind 127.0.0.1 --port 17689 --no-pairing >"$root/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          ready=0
+          for i in $(seq 1 40); do
+            if orca-ide status --json >"$root/artifacts/status.json" 2>/dev/null &&
+                python -c 'import json,sys; j=json.load(open(sys.argv[1])); sys.exit(not j.get("result",{}).get("runtime",{}).get("reachable",False))' "$root/artifacts/status.json"; then
+              ready=1
+              break
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::Published runtime did not become reachable in clean local fixture"
+            exit 1
+          fi
+          capture() {
+            label="$1"
+            shift
+            set +e
+            "$@" >"$root/artifacts/$label.json" 2>"$root/artifacts/$label.stderr"
+            ec=$?
+            set -e
+            printf '%s exit=%s\n' "$label" "$ec" | tee -a "$root/artifacts/outcomes.txt"
+            cat "$root/artifacts/$label.json"
+          }
+          capture folder-add orca-ide repo add --path "$root/folder-example" --kind folder --json
+          capture git-add orca-ide repo add --path "$root/git-example" --json
+          capture tree-list orca-ide worktree list --json
+          capture folder-show orca-ide worktree show --worktree "path:$root/folder-example" --json
+          capture folder-set orca-ide worktree set --worktree "path:$root/folder-example" --pr 123 --json
+          capture folder-after orca-ide worktree show --worktree "path:$root/folder-example" --json
+          capture git-show orca-ide worktree show --worktree "path:$root/git-example" --json
+          capture git-set orca-ide worktree set --worktree "path:$root/git-example" --pr 123 --json
+          capture git-after orca-ide worktree show --worktree "path:$root/git-example" --json
+          SCRIPT
+          timeout 180s xvfb-run -a dbus-run-session -- env -i PATH="$PATH" RUNNER_TEMP="$RUNNER_TEMP" HOME="$root/home" DISPLAY="$DISPLAY" bash "$root/probe.sh"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-release-folder-cli-observations
+          path: ${{ runner.temp }}/orca-folder-cli-qa/artifacts/
+          retention-days: 7
